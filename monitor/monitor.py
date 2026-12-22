@@ -99,6 +99,8 @@ class Store:
                 self.status[side] = status
             elif name == "command":
                 self._command(value[0].as_py(), metadata)
+            elif name == "arm_command":
+                self.log(f"arms: {value[0].as_py()}")
             elif name == "ker_metadata":
                 self.ker = json.loads(value[0].as_py())
                 self.log("KER leader connected")

@@ -250,7 +250,7 @@ run_ui() {  # <leader> <robot>
     step "Teleoperation and recording"
     cat <<EOF
   Keys or foot pedal (left=a, middle=b, right=c). Click on the page first:
-    b           start the arms, press again to pause them
+    b           start the arms, press again to pause them (elbows folded)
     c           start recording, press again to save as Success
     a           once: skip the task (while recording: save as Fail)
                 twice: save, send the arms slowly home (straight), quit

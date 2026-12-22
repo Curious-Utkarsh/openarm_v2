@@ -73,14 +73,17 @@ on a `local` branch in each repository that has them (see below).
 
 ### Home pose and stopping
 
-Whenever an arm stops (double press of `a`, Pause with `b`, Quit, or the end
-of a session) it moves **slowly to home, both arms straight** (every joint at
-its calibrated zero) over 6 seconds, and only then are its motors switched
-off. Straight down is where gravity leaves an unpowered arm, so nothing drops.
-The move is a straight line in joint space from wherever the arm is, so lift
-the gripper clear of the table and the other arm first. The pose and speed
-are the `stop:` block in
-`dora-openarm-data-collection/configs/openarm_pedestal_home.yaml`.
+| Key | Arms |
+|---|---|
+| `b` (pause) | The original stop: elbows folded at 90° over 2 s, then motors off. Press `b` again to start. |
+| `a` twice (save and quit) | Slowly to **home, both arms straight** (every joint at its calibrated zero) over 6 s, then motors off. |
+| Quit button / end of session | Same as pause, if the arms are still running. |
+
+Straight down is where gravity leaves an unpowered arm, so nothing drops
+after a double `a`. The move is a straight line in joint space from wherever
+the arm is, so lift the gripper clear of the table and the other arm first.
+The home pose and speed are `--home-position` and `--home-duration` of the
+arm nodes in `dora-openarm-data-collection/modules/robot-pedestal.yaml`.
 
 ### Arm status
 
@@ -176,6 +179,7 @@ by prompt.
 |---|---|
 | `dora-openarm-data-collection` | `dataflow.yaml`: adds the read-only `monitor` node. `modules/robot-dummy.yaml`: dummy arms receive start/pause. |
 | `…/nodes/dora-openarm-data-collection-ui` | New keys (`c` start/save, `b` arms, `a` fail/skip, double `a` save+quit); ignores repeated presses that crashed the recorder; `/save-quit`. |
+| `…/nodes/dora-openarm` | `home` arm command: slowly to a straight pose, then motors off. |
 | `…/nodes/dora-openarm-dummy` | Reports `aligned` / `stopped` like a real arm. |
 
 They are committed on a branch named `local` in each repository. Those
