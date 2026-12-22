@@ -1,0 +1,4 @@
+# Recordings and converted datasets are large: keep them out of git.
+/datasets/
+__pycache__/
+*.pyc

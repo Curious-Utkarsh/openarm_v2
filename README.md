@@ -1,0 +1,167 @@
+# OpenArm workspace
+
+Record bimanual robot demonstrations on an OpenArm v2 pedestal, check them, and
+turn them into training data.
+
+```
+ KER leader (USB)  ──joint targets 250 Hz──►  OpenArm follower arms (CAN)
+        │                                         │  joint state 250 Hz
+        │                     cameras 30 / 10 fps │
+        ▼                                         ▼
+ ┌─────────────── dora dataflow ────────────────────────────────┐
+ │  ui (control, :8000)   recorder → data/   monitor (view, :8001) │
+ └──────────────────────────────┬───────────────────────────────┘
+                                ▼
+        openarm_dataset: validate → repair → merge → convert
+                                ▼
+                 lerobot: train a policy and run it
+```
+
+## Quick start
+
+```bash
+bash openarm.sh install     # once: adds the `openarm` / `OpenARM` command
+openarm check               # cameras, KER and CAN present? nothing moves
+openarm test                # whole pipeline with simulated arms and cameras
+openarm                     # CAN up -> calibrate -> record on the real arms
+openarm --no-cal            # same, keeping the stored calibration
+openarm view                # browse recordings without starting the robot
+```
+
+| Page | URL | What it is for |
+|---|---|---|
+| Control UI | http://localhost:8000 | Start the arms, start and save episodes, quit |
+| Dashboard | http://localhost:8001 | Live cameras, joint plots, every logged stream with rate and timestamps; replay of recordings |
+
+Both open by themselves when a session starts. They listen only on this
+computer. To watch from another machine, start the session with
+`MONITOR_HOST=0.0.0.0` and open `http://<this-pc>:8001`.
+
+The full setup (installing, CAN, udev rules for the cameras, calibration) is in
+[docs/SETUP.md](docs/SETUP.md).
+
+## Folders
+
+| Folder | Kind | What it is |
+|---|---|---|
+| `openarm.sh` | ours | One-command launcher: checks, CAN, calibration, session |
+| `monitor/` | ours | The dashboard (`monitor.py` + `dashboard.html`) |
+| `docs/` | ours | Setup guide |
+| `dora-openarm-data-collection/` | upstream + local changes | The dora dataflow that teleoperates and records |
+| `openarm_dataset/` | upstream | Validate, repair, merge, convert, upload recordings |
+| `lerobot/` | upstream | Training framework (Hugging Face LeRobot) |
+
+The three upstream folders are git submodules. Local changes are committed
+on a `local` branch in each repository that has them (see below).
+
+## The robot setup
+
+| Term | Meaning |
+|---|---|
+| **OpenArm** | Open-source 7-DoF humanoid arm from Enactic. We have v2, used as a pair (left + right). Each arm is 7 joints (J1–J7) plus a gripper, so every arm vector has **8 numbers**. |
+| **Follower** | The real OpenArm arms that move. Driven by `dora-openarm` through `openarm_driver`. |
+| **Leader** | Whatever the operator moves to produce the targets for the followers. |
+| **KER** | *Kinematic Equivalent Replica*: a small passive copy of both arms with encoders, connected over USB (vendor `303a`). You move it by hand and the followers copy its joint angles at 250 Hz. Closing a KER gripper is what makes that follower "align" and start following. Other leaders exist (`vr`, `webxr`, `dummy`). |
+| **Pedestal** | The robot configuration we use: both arms mounted on a fixed stand, two wrist cameras and a stereo head camera. No lifter, no ceiling camera. Its driver config is `openarm_pedestal` (joint limits, speed limits, gains). |
+| **Cell** | The other configuration: arms on a lifting column (lifter, CAN `can2`), plus a ceiling camera. Not used here. |
+| **CAN / CAN FD** | The motor bus. `can0` = right arm, `can1` = left arm, 1 Mbit/s arbitration, 5 Mbit/s data. It is down after every reboot; `openarm` brings it up. |
+| **Calibration** | Pushes every joint against its mechanical stop to find zero, then stores it in the motors. Needed after re-assembly or if positions look wrong. |
+| **Cameras** | `wrist_right`, `wrist_left` (960×600) and `head_left` / `head_right` (one 2560×720 stereo frame split in two). Fixed device names via udev: `/dev/camera_*`. |
+| **dora** | The dataflow framework (dora-rs). `dataflow.yaml` wires nodes together; each node is a small program. `LEADER` and `ROBOT` pick the modules. |
+| **Episode** | One demonstration, from Start to Success / Fail. A **session** is one launch of `openarm`, saved in its own folder. |
+| **Action / observation** | Action = what the leader commanded (target joint positions). Observation = what the follower measured (position, velocity, torque). A policy learns observation → action. |
+
+### Arm status
+
+`stopped` → (Start arms) → `started` → (close the KER gripper and the arm
+slowly moves to match the leader) → `aligned`, from then on it follows the
+leader directly. The control UI and the dashboard both show it.
+
+## Data format
+
+Each session is an **OpenArm dataset v0.4.0**:
+
+```
+dora-openarm-data-collection/data/ker-pedestal/session_20261222_120029/
+  metadata.yaml                     operator, location, tasks, equipment,
+                                    frequencies, episodes [id, success, task_index]
+  episodes/0/
+    action/arms/left/state.parquet  timestamp, qpos[8]          (leader target)
+    action/arms/right/state.parquet
+    obs/arms/left/state.parquet     timestamp, qpos[8], qvel[8], qtorque[8]
+    obs/arms/right/state.parquet
+    cameras/head_left/<unix-ns>.jpeg   one JPEG per frame, file name = timestamp
+    cameras/head_right/…  cameras/wrist_left/…  cameras/wrist_right/…
+```
+
+- Parquet columns are lists of float32, one list per sample. Units: rad, rad/s, Nm.
+- Timestamps are Unix time in nanoseconds. Arm observations use the moment
+  the state was read from the motors, not the time the message arrived.
+- Motor temperatures, motor status and CAN error counters are **not saved**;
+  they are only visible live in the dashboard and the control UI.
+- Tasks come from `dora-openarm-data-collection/metadata_pedestal.yaml`. Edit
+  `location`, `operator` and `tasks` there before recording real data.
+
+Read it in Python:
+
+```python
+import openarm_dataset
+ds = openarm_dataset.Dataset("dora-openarm-data-collection/data/ker-pedestal/session_…")
+obs = ds.load_obs(0)            # dict of pandas DataFrames indexed by timestamp
+samples = ds.sample(hz=30, episode_index=0)
+```
+
+## From recordings to training
+
+```bash
+cd openarm_dataset
+DATA=../dora-openarm-data-collection/data/ker-pedestal
+uv run openarm-dataset-merge $DATA/session_* -o ../datasets/merged   # one dataset
+uv run openarm-dataset-validate ../datasets/merged                     # marks bad episodes
+uv run openarm-dataset-repair   ../datasets/merged                     # fixes single-frame gaps
+uv sync --extra lerobot-dataset-v3.0
+uv run openarm-dataset-convert ../datasets/merged ../datasets/lerobot \
+    --format lerobot_v3.0 --valid-only --success-only --fps 30
+```
+
+Then train with `lerobot-train` (Conda env `lerobot`). Merging needs the same
+dataset version, equipment and frequencies in every session; tasks are combined
+by prompt.
+
+## Things to know
+
+- **Wrist cameras run at 10 fps.** At 960×600 the Arducams offer only 10 fps on
+  their current USB link; the head camera runs at 30 fps. Either convert with
+  `--fps 10`, or check `v4l2-ctl -d /dev/camera_wrist_right --list-formats-ext`
+  for a mode that gives 30 fps (e.g. MJPG or a lower resolution) and set it in
+  `modules/robot-pedestal.yaml`.
+- **Every launch is a new session folder.** Episode numbers restart at 0, so
+  merge sessions before converting.
+- **Very short episodes** (under 2 s) are flagged by the validator. The keys and
+  pedal ignore a save within 1 s of starting, but the buttons on the page do not.
+- **Safety.** Arms power up when you press Start arms. Keep the KER near the
+  arms' pose before closing its grippers. Ctrl+C during calibration cuts torque
+  and the arm can drop. Keep the E-stop in reach.
+- **Do not run two sessions at once**; `openarm` refuses to.
+- **Camera device names** depend on the USB port. If a camera moves to another
+  port, update `/etc/udev/rules.d/99-openarm-cameras.rules` (see docs/SETUP.md).
+
+## Local changes to upstream code
+
+| Repository | Change |
+|---|---|
+| `dora-openarm-data-collection` | `dataflow.yaml`: adds the read-only `monitor` node. `modules/robot-dummy.yaml`: dummy arms receive start/pause. |
+| `…/nodes/dora-openarm-data-collection-ui` | New keys (`c` start/save, `b` arms, `a` fail/skip, double `a` save+quit); ignores repeated presses that crashed the recorder; `/save-quit`. |
+| `…/nodes/dora-openarm-dummy` | Reports `aligned` / `stopped` like a real arm. |
+
+They are committed on a branch named `local` in each repository. Those
+commits exist only on this computer: back up the workspace or push the
+branches to your own forks before relying on them elsewhere.
+
+### Dashboard internals
+
+`monitor/monitor.py` is a dora node with inputs only, so it cannot affect the
+robot or the recording. It subscribes to the same streams as the recorder plus
+arm status and UI commands. Arm streams are thinned to 25 samples/s for
+plotting; rates and counts use every message. `openarm view` runs it without
+dora (`--offline`), reading `dora-openarm-data-collection/data/`.

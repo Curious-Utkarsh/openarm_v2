@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenArm Dashboard</title>
+<style>
+  :root { --bg:#0f1217; --panel:#181d25; --line:#2a323e; --text:#e6e9ee; --dim:#8b95a5;
+          --good:#3fb950; --warn:#d29922; --bad:#f85149; --accent:#4c8dff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.4 system-ui,sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:10px 16px;
+           border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:2; }
+  h1 { font-size:16px; margin:0 8px 0 0; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); margin:18px 0 8px; }
+  button, select, a.button { background:var(--panel); color:var(--text); border:1px solid var(--line);
+           border-radius:6px; padding:5px 12px; cursor:pointer; text-decoration:none; font:inherit; }
+  button.on { background:var(--accent); border-color:var(--accent); }
+  .pill { border:1px solid var(--line); border-radius:20px; padding:3px 12px; background:var(--panel); }
+  .good { color:var(--good); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+  main { padding:0 16px 30px; }
+  .cameras { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px; min-width:0; }
+  .panel img { width:100%; display:block; border-radius:4px; background:#000; min-height:120px; }
+  .arms { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(440px,1fr)); }
+  .arms > div { display:flex; flex-direction:column; gap:10px; min-width:0; }
+  canvas { width:100%; height:150px; display:block; }
+  .legend { display:flex; flex-wrap:wrap; gap:10px; color:var(--dim); }
+  .legend i { display:inline-block; width:10px; height:3px; margin-right:4px; vertical-align:middle; }
+  table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+  th, td { text-align:right; padding:3px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--dim); font-weight:500; }
+  .scroll { overflow:auto; max-height:300px; }
+  td.type { max-width:380px; overflow:hidden; text-overflow:ellipsis; color:var(--dim); }
+  input[type=range] { width:100%; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>OpenArm</h1>
+  <button id="tab-live" class="on">Live</button>
+  <button id="tab-replay">Recordings</button>
+  <span class="pill" id="connection">connecting…</span>
+  <span class="pill" id="recording">not recording</span>
+  <span class="pill" id="status">arms: –</span>
+  <span class="pill" id="dataset"></span>
+  <a class="button" id="control" target="_blank">Open control UI ↗</a>
+</header>
+<main>
+  <section id="live">
+    <h2>Cameras</h2>
+    <div class="cameras" id="cameras"><div class="panel">Waiting for images…</div></div>
+    <h2>Joints — solid: measured, dashed: leader target</h2>
+    <div class="legend" id="legend"></div>
+    <div class="arms" id="arms"></div>
+    <h2>Everything being logged</h2>
+    <div class="panel scroll"><table>
+      <thead><tr><th>stream</th><th>rate Hz</th><th>messages</th><th>last timestamp</th>
+        <th>age s</th><th>latency ms</th><th>bytes</th><th>data type</th></tr></thead>
+      <tbody id="streams"></tbody>
+    </table></div>
+    <h2>Events</h2>
+    <div class="panel scroll"><table><tbody id="events"></tbody></table></div>
+  </section>
+
+  <section id="replay" class="hidden">
+    <h2>Episode</h2>
+    <select id="episode"></select> <button id="reload">Refresh list</button>
+    <span id="summary"></span>
+    <h2>Frames</h2>
+    <input type="range" id="scrub" min="0" max="1000" value="0">
+    <div class="cameras" id="replay-cameras"></div>
+    <h2>Recorded signals</h2>
+    <div class="arms" id="replay-charts"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const COLORS = ["#4c8dff","#3fb950","#d29922","#f85149","#bc8cff","#39c5cf","#ff7eb6","#c9d1d9"];
+const JOINTS = ["J1","J2","J3","J4","J5","J6","J7","grip"];
+const FIELDS = [["qpos","Position (rad)"],["qvel","Velocity (rad/s)"],["qtorque","Torque (Nm)"],
+                ["tmos","Driver temp (°C)"],["trotor","Motor temp (°C)"]];
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+$("legend").append(...JOINTS.map((name, i) =>
+  el("span", {}, el("i", {style: `background:${COLORS[i]}`}), name)));
+
+function draw(canvas, series, span) {
+  const scale = window.devicePixelRatio || 1;
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  if (!width) return;
+  canvas.width = width * scale; canvas.height = height * scale;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale, scale);
+  let low = Infinity, high = -Infinity, start = Infinity, end = -Infinity;
+  for (const s of series) for (const [t, v] of s.points) {
+    low = Math.min(low, v); high = Math.max(high, v);
+    start = Math.min(start, t); end = Math.max(end, t);
+  }
+  ctx.fillStyle = "#8b95a5"; ctx.font = "11px system-ui";
+  if (!isFinite(low)) { ctx.fillText("not reported by this robot (the dummy robot sends position only)", 8, 16); return; }
+  if (high - low < 0.1) { const mid = (high + low) / 2; low = mid - 0.05; high = mid + 0.05; }
+  if (span) start = end - span;
+  const x = t => 46 + (t - start) / (end - start || 1) * (width - 50);
+  const y = v => 6 + (high - v) / (high - low) * (height - 14);
+  ctx.strokeStyle = "#2a323e";
+  for (const v of [low, (low + high) / 2, high]) {
+    ctx.beginPath(); ctx.moveTo(46, y(v)); ctx.lineTo(width, y(v)); ctx.stroke();
+    ctx.fillText(v.toFixed(2), 2, y(v) + 4);
+  }
+  for (const s of series) {
+    ctx.strokeStyle = s.color; ctx.lineWidth = 1.4; ctx.setLineDash(s.dashed ? [5, 4] : []);
+    ctx.beginPath();
+    s.points.forEach(([t, v], i) => i ? ctx.lineTo(x(t), y(v)) : ctx.moveTo(x(t), y(v)));
+    ctx.stroke();
+  }
+}
+
+const lines = (times, rows, dashed) => JOINTS.map((_, joint) => ({
+  color: COLORS[joint], dashed,
+  points: rows.flatMap((row, i) => row && row[joint] != null ? [[times[i], row[joint]]] : []),
+}));
+
+// ---------- live ----------
+const history = {};
+let since = 0, live = true, offline = false;
+const armPanels = {};
+for (const side of ["left", "right"]) {
+  const column = el("div"), canvases = {};
+  const table = el("tbody");
+  column.append(el("div", {className: "panel"}, el("b", {textContent: side.toUpperCase() + " ARM"}),
+    el("div", {className: "scroll"}, el("table", {}, el("thead", {innerHTML:
+      "<tr><th>joint</th><th>target</th><th>measured</th><th>error</th><th>velocity</th><th>torque</th><th>temp °C</th><th>motor</th></tr>"}), table))));
+  for (const [field, title] of FIELDS) {
+    canvases[field] = el("canvas");
+    column.append(el("div", {className: "panel"}, title, canvases[field]));
+  }
+  $("arms").append(column);
+  armPanels[side] = {canvases, table};
+}
+
+const number = v => v == null ? "–" : v.toFixed(3);
+
+function showLive(data) {
+  if (data.sequence < since) { since = 0; for (const k in history) delete history[k]; return; }
+  since = data.sequence;
+  for (const [name, samples] of Object.entries(data.history)) {
+    const kept = (history[name] || []).concat(samples);
+    const cutoff = kept.length ? kept[kept.length - 1].t - 10 : 0;
+    history[name] = kept.filter(s => s.t >= cutoff);
+  }
+  const record = data.recording;
+  $("recording").textContent = record.active
+    ? `● REC episode ${record.episode} · ${(data.now - record.since).toFixed(0)} s` : "not recording";
+  $("recording").className = "pill " + (record.active ? "bad" : "");
+  $("status").textContent = `arms: left ${data.status.left || "–"} · right ${data.status.right || "–"}`;
+  $("dataset").textContent = "saving to " + data.dataset;
+
+  for (const [side, panel] of Object.entries(armPanels)) {
+    const action = history["action_" + side] || [], obs = history["obs_" + side] || [];
+    for (const [field] of FIELDS) {
+      const series = lines(obs.map(s => s.t), obs.map(s => s[field]), false);
+      if (field === "qpos") series.push(...lines(action.map(s => s.t), action.map(s => s[field]), true));
+      draw(panel.canvases[field], series, 10);
+    }
+    const a = data.arms["action_" + side] || {}, o = data.arms["obs_" + side] || {};
+    panel.table.replaceChildren(...JOINTS.map((joint, i) => {
+      const target = a.qpos?.[i], measured = o.qpos?.[i];
+      const cells = [joint, number(target), number(measured),
+        target != null && measured != null ? number(target - measured) : "–",
+        number(o.qvel?.[i]), number(o.qtorque?.[i]),
+        o.tmos ? `${o.tmos[i]} / ${o.trotor[i]}` : "–", o.motor_status?.[i] ?? "–"];
+      return el("tr", {}, ...cells.map(c => el("td", {textContent: c})));
+    }));
+  }
+
+  $("streams").replaceChildren(...data.streams.map(s => {
+    const cells = [s.name, s.rate.toFixed(1), s.count,
+      new Date(s.stamp * 1000).toLocaleTimeString("en-GB") + "." + String(Math.floor(s.stamp * 1000) % 1000).padStart(3, "0"),
+      s.age.toFixed(2), s.latency_ms.toFixed(1), s.bytes, s.type];
+    const row = el("tr", {}, ...cells.map(c => el("td", {textContent: c})));
+    row.lastChild.className = "type"; row.lastChild.title = s.type;
+    const periodic = /^(action|obs|camera|elevation)_/.test(s.name);
+    if (periodic && s.age > 0.5) row.className = "bad";
+    return row;
+  }));
+  $("events").replaceChildren(...data.events.map(e => el("tr", {},
+    el("td", {textContent: new Date(e.time * 1000).toLocaleTimeString("en-GB")}),
+    el("td", {textContent: e.text}))));
+
+  if (data.cameras.length) {
+    const rates = Object.fromEntries(data.streams.map(s => [s.name, s.rate]));
+    for (const name of data.cameras) {
+      let panel = $("camera-" + name);
+      if (!panel) {
+        if (!$("cameras").querySelector("img")) $("cameras").replaceChildren();
+        panel = el("div", {className: "panel", id: "camera-" + name}, el("div"), el("img", {alt: name}));
+        $("cameras").append(panel);
+      }
+      panel.firstChild.textContent = `${name} · ${(rates["camera_" + name] || 0).toFixed(1)} fps`;
+    }
+  }
+}
+
+async function pollLive() {
+  try {
+    const data = await (await fetch("api/live?since=" + since, {cache: "no-store"})).json();
+    offline = data.offline;
+    $("dataset").classList.toggle("hidden", offline);
+    $("control").href = `${location.protocol}//${location.hostname}:${data.ui_port}/`;
+    $("connection").textContent = offline ? "offline: recordings only" : "connected";
+    $("connection").className = "pill " + (offline ? "warn" : "good");
+    if (live && !offline) showLive(data);
+  } catch {
+    $("connection").textContent = "session not running";
+    $("connection").className = "pill bad";
+  }
+  setTimeout(pollLive, 200);
+}
+
+function pollCameras() {
+  if (live) for (const img of $("cameras").querySelectorAll("img")) {
+    if (img.dataset.busy) continue;
+    img.dataset.busy = "1";
+    img.onload = img.onerror = () => delete img.dataset.busy;
+    img.src = `camera/${img.alt}.jpg?t=${Date.now()}`;
+  }
+  setTimeout(pollCameras, 100);
+}
+
+// ---------- recordings ----------
+let loaded = null, replayCharts = [];
+const drawReplay = () => replayCharts.forEach(([canvas, series]) => draw(canvas, series));
+window.addEventListener("resize", drawReplay);
+
+async function listEpisodes() {
+  const list = await (await fetch("api/episodes", {cache: "no-store"})).json();
+  $("episode").replaceChildren(...list.map(e => el("option", {
+    value: new URLSearchParams({dataset: e.dataset, episode: e.episode}).toString(),
+    textContent: `${e.dataset} · episode ${e.episode} · ${e.success === "true" ? "success" : e.success === "false" ? "fail" : "unfinished"}`,
+  })));
+  if (list.length) { $("episode").selectedIndex = list.length - 1; loadEpisode(); }
+  else {
+    $("summary").textContent = "No recordings yet.";
+    $("replay-charts").replaceChildren(); $("replay-cameras").replaceChildren();
+  }
+}
+
+async function loadEpisode() {
+  const query = $("episode").value;
+  const data = await (await fetch("api/episode?" + query, {cache: "no-store"})).json();
+  loaded = {query, ...data};
+  $("summary").textContent = Object.entries(data.streams)
+    .map(([name, s]) => `${name}: ${s.rows} rows @ ${s.rate.toFixed(0)} Hz`)
+    .concat(Object.entries(data.cameras).map(([name, f]) => `${name}: ${f.length} frames`))
+    .join("  |  ");
+  $("replay-charts").replaceChildren();
+  replayCharts = [];
+  for (const [name, stream] of Object.entries(data.streams)) {
+    for (const [column, rows] of Object.entries(stream.columns)) {
+      const canvas = el("canvas");
+      $("replay-charts").append(el("div", {className: "panel"}, `${name} · ${column}`, canvas));
+      const series = column === "value"
+        ? [{color: COLORS[0], points: rows.map((r, i) => [stream.t[i], Array.isArray(r) ? r[0] : r])}]
+        : lines(stream.t, rows, false);
+      replayCharts.push([canvas, series]);
+    }
+  }
+  requestAnimationFrame(drawReplay);
+  $("replay-cameras").replaceChildren(...Object.keys(data.cameras).map(name =>
+    el("div", {className: "panel"}, el("div", {textContent: name}), el("img", {alt: name}))));
+  $("scrub").value = 0;
+  showFrames();
+}
+
+function showFrames() {
+  if (!loaded) return;
+  // Frame file names are nanosecond timestamps: pick by time, not by index.
+  const stamps = Object.values(loaded.cameras).flat().map(f => parseInt(f, 10));
+  if (!stamps.length) return;
+  const first = Math.min(...stamps), last = Math.max(...stamps);
+  const at = first + (last - first) * $("scrub").value / 1000;
+  for (const img of $("replay-cameras").querySelectorAll("img")) {
+    const frames = loaded.cameras[img.alt];
+    const name = frames.findLast(f => parseInt(f, 10) <= at) || frames[0];
+    img.src = `frame?${loaded.query}&camera=${img.alt}&name=${name}`;
+    img.previousSibling.textContent = `${img.alt} · +${((parseInt(name, 10) - first) / 1e9).toFixed(2)} s`;
+  }
+}
+
+function show(tab) {
+  live = tab === "live";
+  $("live").classList.toggle("hidden", !live);
+  $("replay").classList.toggle("hidden", live);
+  $("tab-live").classList.toggle("on", live);
+  $("tab-replay").classList.toggle("on", !live);
+  if (!live) listEpisodes();
+}
+$("tab-live").onclick = () => show("live");
+$("tab-replay").onclick = () => show("replay");
+$("reload").onclick = listEpisodes;
+$("episode").onchange = loadEpisode;
+$("scrub").oninput = showFrames;
+
+fetch("api/live").then(r => r.json()).then(d => { if (d.offline) show("replay"); }).catch(() => {});
+pollLive();
+pollCameras();
+</script>
+</body>
+</html>
