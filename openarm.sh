@@ -246,7 +246,7 @@ run_ui() {  # <leader> <robot>
     b           start the arms, press again to pause them
     c           start recording, press again to save as Success
     a           once: skip the task (while recording: save as Fail)
-                twice: save the recording and quit
+                twice: save, send the arms slowly home (straight), quit
   Finish with a double press of a, or Quit in the page. Ctrl+C is the fallback.
 EOF
     open_browser_when_ready 9>&- &

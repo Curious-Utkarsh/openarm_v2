@@ -71,6 +71,17 @@ on a `local` branch in each repository that has them (see below).
 | **Episode** | One demonstration, from Start to Success / Fail. A **session** is one launch of `openarm`, saved in its own folder. |
 | **Action / observation** | Action = what the leader commanded (target joint positions). Observation = what the follower measured (position, velocity, torque). A policy learns observation → action. |
 
+### Home pose and stopping
+
+Whenever an arm stops (double press of `a`, Pause with `b`, Quit, or the end
+of a session) it moves **slowly to home, both arms straight** (every joint at
+its calibrated zero) over 6 seconds, and only then are its motors switched
+off. Straight down is where gravity leaves an unpowered arm, so nothing drops.
+The move is a straight line in joint space from wherever the arm is, so lift
+the gripper clear of the table and the other arm first. The pose and speed
+are the `stop:` block in
+`dora-openarm-data-collection/configs/openarm_pedestal_home.yaml`.
+
 ### Arm status
 
 `stopped` → (Start arms) → `started` → (close the KER gripper and the arm
@@ -79,7 +90,20 @@ leader directly. The control UI and the dashboard both show it.
 
 ## Data format
 
-Each session is an **OpenArm dataset v0.4.0**:
+Recordings are in **OpenArm dataset format v0.4.0**: plain folders of
+Parquet tables, JPEG files and one YAML file. They are not MCAP, and not
+LeRobot. LeRobot format is made later by `openarm-dataset-convert`.
+
+**Recording is asynchronous.** Every stream is saved at its own rate with its
+own timestamps: arm action and observation at ~250 Hz, the head camera at
+30 fps, wrist cameras at 10 fps. Nothing is resampled or dropped to match
+another stream. Synchronizing happens afterwards: `Dataset.sample(hz=…)` and
+`openarm-dataset-convert --fps …` lay a fixed clock over the common time span
+and take, for every stream, the first sample at or after each tick (after
+low-pass smoothing of the arm streams). The LeRobot output is synchronous:
+one row per frame, all cameras and joints on the same tick.
+
+Each session folder:
 
 ```
 dora-openarm-data-collection/data/ker-pedestal/session_20261222_120029/
