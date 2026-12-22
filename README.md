@@ -31,7 +31,8 @@ openarm view                # browse recordings without starting the robot
 | Page | URL | What it is for |
 |---|---|---|
 | Control UI | http://localhost:8000 | Start the arms, start and save episodes, quit |
-| Dashboard | http://localhost:8001 | Live cameras, joint plots, every logged stream with rate and timestamps; replay of recordings |
+| Dashboard | http://localhost:8001 | Step-by-step recording checklist, live cameras, joint plots, every logged stream with rate and timestamps; replay of recordings |
+| Checklist window | http://localhost:8001/?view=guide | The checklist alone, large (also the **Checklist window ↗** button) |
 
 Both open by themselves when a session starts. They listen only on this
 computer. To watch from another machine, start the session with
@@ -135,25 +136,56 @@ Read it in Python:
 import openarm_dataset
 ds = openarm_dataset.Dataset("dora-openarm-data-collection/data/ker-pedestal/session_…")
 obs = ds.load_obs(0)            # dict of pandas DataFrames indexed by timestamp
-samples = ds.sample(hz=30, episode_index=0)
+samples = ds.sample(hz=30, episode=ds.meta.episodes[0])
 ```
 
 ## From recordings to training
 
+Recordings stay in OpenArm format. From there you can make whichever format you need:
+
+| Output | Command | Timing |
+|---|---|---|
+| Synchronized samples in Python | `ds.sample(hz=30, episode=ds.meta.episodes[0])` | Fixed clock (sync) |
+| **LeRobot v3.0** (training) | `openarm-dataset-convert <in> <out> --format lerobot_v3.0 --fps 30` | Fixed clock (sync), MP4 videos |
+| LeRobot v2.1 / GR00T | `--format lerobot_v2.1` / `--format gr00t` | Fixed clock (sync) |
+| **MCAP** (Foxglove viewing) | `tools/openarm_to_mcap.py <in> <out-dir>` | Original timestamps (async), one file per episode |
+
+The converters run in `.venv-convert`, an environment built on top of the
+Conda env `lerobot` (it reuses its LeRobot and PyTorch, and leaves the Conda
+env unchanged). Create it once:
+
 ```bash
-cd openarm_dataset
-DATA=../dora-openarm-data-collection/data/ker-pedestal
-uv run openarm-dataset-merge $DATA/session_* -o ../datasets/merged   # one dataset
-uv run openarm-dataset-validate ../datasets/merged                     # marks bad episodes
-uv run openarm-dataset-repair   ../datasets/merged                     # fixes single-frame gaps
-uv sync --extra lerobot-dataset-v3.0
-uv run openarm-dataset-convert ../datasets/merged ../datasets/lerobot \
-    --format lerobot_v3.0 --valid-only --success-only --fps 30
+cd ~/openarm
+uv venv --python ~/anaconda3/envs/lerobot/bin/python --system-site-packages .venv-convert
+VIRTUAL_ENV=.venv-convert uv pip install -e ./openarm_dataset mcap
 ```
 
-Then train with `lerobot-train` (Conda env `lerobot`). Merging needs the same
-dataset version, equipment and frequencies in every session; tasks are combined
-by prompt.
+Typical flow:
+
+```bash
+cd ~/openarm
+C=.venv-convert/bin
+DATA=dora-openarm-data-collection/data/ker-pedestal
+$C/openarm-dataset-merge $DATA/session_* -o datasets/merged      # one dataset
+$C/openarm-dataset-validate datasets/merged                      # marks bad episodes
+$C/openarm-dataset-convert datasets/merged datasets/lerobot \
+    --format lerobot_v3.0 --fps 30 --valid-only --success-only
+$C/python tools/openarm_to_mcap.py datasets/merged datasets/mcap  # optional
+```
+
+`openarm-dataset-validate` writes a `valid` flag into `metadata.yaml`; add
+`--no-update-metadata` to only report. `datasets/` is kept out of git.
+
+Load the LeRobot output with
+`LeRobotDataset("local/openarm", root="datasets/lerobot")` and train with
+`lerobot-train` in the Conda env `lerobot`. Merging needs the same dataset
+version, equipment and frequencies in every session; tasks are combined by
+prompt.
+
+MCAP files hold the raw recording: `/arms/<side>/obs` (position, velocity,
+effort), `/arms/<side>/action` (position), and `/cameras/<name>` as
+`foxglove.CompressedImage`, each at its recorded rate. The file is about 1.7×
+the size of the JPEGs (images are base64 text inside JSON messages).
 
 ## Things to know
 

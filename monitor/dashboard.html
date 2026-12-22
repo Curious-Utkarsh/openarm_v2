@@ -35,6 +35,32 @@
   td.type { max-width:380px; overflow:hidden; text-overflow:ellipsis; color:var(--dim); }
   input[type=range] { width:100%; }
   .hidden { display:none; }
+  /* recording checklist */
+  #checklist { padding:16px 20px; }
+  #checklist .arms-now { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:12px; font-size:18px; }
+  #checklist .arms-now span { border-radius:8px; padding:6px 14px; background:#222a35; }
+  #checklist .arms-now .aligned { background:#1f4d2b; color:#7ee787; }
+  #checklist .arms-now .started { background:#4d3d12; color:#f2cc60; }
+  #checklist .arms-now .stopped { background:#4d1f1f; color:#ffa198; }
+  .step { display:flex; gap:16px; align-items:flex-start; padding:12px 14px; margin:6px 0;
+          border-radius:10px; border:2px solid transparent; opacity:.55; }
+  .step .num { flex:none; width:44px; height:44px; border-radius:50%; display:grid; place-items:center;
+               font-size:22px; font-weight:700; background:#2a323e; }
+  .step .title { font-size:22px; font-weight:650; }
+  .step .detail { color:var(--dim); font-size:15px; margin-top:2px; }
+  .step.done { opacity:.8; }
+  .step.done .num { background:var(--good); color:#000; }
+  .step.now { opacity:1; border-color:var(--accent); background:#16233a; }
+  .step.now .num { background:var(--accent); }
+  .step.now .title { font-size:26px; }
+  .alert { font-size:20px; font-weight:650; padding:14px 18px; border-radius:10px; margin:8px 0;
+           background:#5a1d1d; color:#ffd7d5; border:2px solid var(--bad); }
+  .alert.info { background:#1d2b44; color:#cfe0ff; border-color:var(--accent); }
+  #checklist .keys { color:var(--dim); font-size:14px; margin-top:10px; }
+  body.guide header > :not(h1):not(#connection), body.guide #live > :not(#checklist-wrap),
+  body.guide #replay { display:none !important; }
+  body.guide .step .title { font-size:28px; } body.guide .step.now .title { font-size:34px; }
+  body.guide .step .detail { font-size:18px; } body.guide .alert { font-size:24px; }
 </style>
 </head>
 <body>
@@ -47,9 +73,14 @@
   <span class="pill" id="status">arms: –</span>
   <span class="pill" id="dataset"></span>
   <a class="button" id="control" target="_blank">Open control UI ↗</a>
+  <button id="open-guide">Checklist window ↗</button>
 </header>
 <main>
   <section id="live">
+    <div id="checklist-wrap">
+      <h2>Recording checklist</h2>
+      <div class="panel" id="checklist">Connecting…</div>
+    </div>
     <h2>Cameras</h2>
     <div class="cameras" id="cameras"><div class="panel">Waiting for images…</div></div>
     <h2>Joints — solid: measured, dashed: leader target</h2>
@@ -208,6 +239,45 @@ function showLive(data) {
   }
 }
 
+// ---------- recording checklist ----------
+function updateChecklist(data) {
+  const box = $("checklist");
+  if (!data || data.offline) {
+    box.replaceChildren(el("div", {className: "alert info", textContent: data
+      ? "No session running (recordings-only mode). Start one with: openarm"
+      : "No session running. Start one in a terminal with: openarm"}));
+    return;
+  }
+  const right = data.status.right || "stopped", left = data.status.left || "stopped";
+  const running = s => s === "started" || s === "aligned";
+  const rec = data.recording.active;
+  const aligned = right === "aligned" && left === "aligned";
+  const seconds = rec ? Math.max(0, data.now - data.recording.since).toFixed(0) : 0;
+  const steps = [
+    ["Press b to start the arms", "Wait until BOTH arms show started.", running(right) && running(left)],
+    ["Close the RIGHT KER gripper", "Hold the KER close to the arms' pose first. The right arm moves slowly to match the KER, then shows aligned.", right === "aligned"],
+    ["Close the LEFT KER gripper", "Same for the left arm: wait until it shows aligned.", left === "aligned"],
+    ["Press c to start recording", "Only when BOTH arms show aligned.", rec],
+    [rec ? `Recording ${seconds} s: do the whole handover, then press c to save` : "Do the whole handover, then press c to save",
+     "Right arm picks the object, hands it to the left arm, left arm places it at the target.", false],
+  ];
+  const now = steps.findIndex(step => !step[2]);
+  const children = [el("div", {className: "arms-now"},
+    el("span", {className: right, textContent: `Right arm: ${right}`}),
+    el("span", {className: left, textContent: `Left arm: ${left}`}),
+    el("span", {className: rec ? "stopped" : "", textContent: rec ? `● REC episode ${data.recording.episode}` : "Not recording"}))];
+  if (rec && !aligned) children.push(el("div", {className: "alert", textContent:
+    "Recording, but the arms are NOT following the KER. Press a once to save this episode as Fail, close the KER grippers until both arms show aligned, then record again."}));
+  steps.forEach(([title, detail, done], i) => children.push(el("div",
+    {className: "step" + (done ? " done" : "") + (i === now ? " now" : "")},
+    el("div", {className: "num", textContent: done ? "✓" : String(i + 1)}),
+    el("div", {}, el("div", {className: "title", textContent: title}),
+                  el("div", {className: "detail", textContent: detail})))));
+  children.push(el("div", {className: "keys", textContent:
+    "Keys / pedal: b = start or pause arms (elbows folded) · c = start / save recording · a once = skip (Fail while recording) · a twice = save, arms slowly home straight, quit"}));
+  box.replaceChildren(...children);
+}
+
 async function pollLive() {
   try {
     const data = await (await fetch("api/live?since=" + since, {cache: "no-store"})).json();
@@ -216,8 +286,10 @@ async function pollLive() {
     $("control").href = `${location.protocol}//${location.hostname}:${data.ui_port}/`;
     $("connection").textContent = offline ? "offline: recordings only" : "connected";
     $("connection").className = "pill " + (offline ? "warn" : "good");
-    if (live && !offline) showLive(data);
+    if (live && !offline && !document.body.classList.contains("guide")) showLive(data);
+    updateChecklist(data);
   } catch {
+    updateChecklist(null);
     $("connection").textContent = "session not running";
     $("connection").className = "pill bad";
   }
@@ -225,7 +297,7 @@ async function pollLive() {
 }
 
 function pollCameras() {
-  if (live) for (const img of $("cameras").querySelectorAll("img")) {
+  if (live && !document.body.classList.contains("guide")) for (const img of $("cameras").querySelectorAll("img")) {
     if (img.dataset.busy) continue;
     img.dataset.busy = "1";
     img.onload = img.onerror = () => delete img.dataset.busy;
@@ -303,12 +375,20 @@ function show(tab) {
   if (!live) listEpisodes();
 }
 $("tab-live").onclick = () => show("live");
+$("open-guide").onclick = () =>
+  window.open("?view=guide", "openarm-checklist", "width=760,height=900");
+if (new URLSearchParams(location.search).get("view") === "guide") {
+  document.body.classList.add("guide");
+  document.title = "OpenArm checklist";
+}
 $("tab-replay").onclick = () => show("replay");
 $("reload").onclick = listEpisodes;
 $("episode").onchange = loadEpisode;
 $("scrub").oninput = showFrames;
 
-fetch("api/live").then(r => r.json()).then(d => { if (d.offline) show("replay"); }).catch(() => {});
+fetch("api/live").then(r => r.json()).then(d => {
+  if (d.offline && !document.body.classList.contains("guide")) show("replay");
+}).catch(() => {});
 pollLive();
 pollCameras();
 </script>
