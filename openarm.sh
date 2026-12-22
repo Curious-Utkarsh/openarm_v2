@@ -133,7 +133,14 @@ check_devices() {
     local missing=0 camera
     for camera in "${CAMERAS[@]}"; do
         if [[ -e "$camera" ]]; then
-            ok "$camera -> $(basename "$(readlink -f "$camera")")"
+            local node speed
+            node="$(basename "$(readlink -f "$camera")")"
+            speed="$(cat "/sys/class/video4linux/$node/device/../speed" 2>/dev/null || echo "?")"
+            if [[ "$speed" =~ ^[0-9]+$ ]] && ((speed < 5000)); then
+                warn "$camera -> $node on USB 2 (${speed} Mb/s): only 10 fps. Use a USB 3 port and cable."
+            else
+                ok "$camera -> $node, ${speed} Mb/s"
+            fi
         else
             warn "$camera not found (check its USB port and the udev rules)"
             missing=1

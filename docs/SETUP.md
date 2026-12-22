@@ -39,29 +39,24 @@ ip -details link show can0    # expect "state ERROR-ACTIVE"
 
 ## 3. Cameras (fixed device names)
 
-Find the cameras and their USB ports:
+The rules in [`udev/99-openarm-cameras.rules`](../udev/99-openarm-cameras.rules)
+name the cameras by model, so any USB port works: the Arducam **B0495** is
+`camera_wrist_right`, the **B0496** is `camera_wrist_left`, and the ZED-M
+stereo camera is `camera_head_stereo`.
 
 ```bash
-v4l2-ctl --list-devices
-lsusb -t
-udevadm info -a -n /dev/video4 | grep -E "KERNELS|idVendor|idProduct|serial|index"
-```
-
-The port is the part after `usb-0000:00:14.0-`; for example `5.2` becomes
-`KERNELS=="3-5.2"`, where `3` is the USB bus number.
-
-```bash
-sudo tee /etc/udev/rules.d/99-openarm-cameras.rules <<'EOF'
-SUBSYSTEM=="video4linux", ATTR{index}=="0", KERNELS=="3-5.2", SYMLINK+="camera_wrist_right"
-SUBSYSTEM=="video4linux", ATTR{index}=="0", KERNELS=="3-5.3", SYMLINK+="camera_wrist_left"
-SUBSYSTEM=="video4linux", ATTR{index}=="0", ATTRS{idVendor}=="2b03", ATTRS{idProduct}=="f682", SYMLINK+="camera_head_stereo"
-EOF
+sudo cp ~/openarm/udev/99-openarm-cameras.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ls -l /dev/camera_*
+openarm check        # also shows each camera's USB speed
 ```
 
-The two wrist Arducams are told apart by USB port, so plug them back into the
-same ports. The head camera is a ZED-style stereo camera (vendor `2b03`).
+**USB speed decides the frame rate.** The Arducams are USB 3 cameras. Over
+USB 2 (480 Mb/s) they offer only 960×600 at 10 fps. Faster modes need
+5000 Mb/s, which takes a USB 3 port **and** a USB 3 cable, with no USB 2 hub
+in between. Check the speed with `openarm check` or `lsusb -t` (the number at
+the end of each line), then list the modes with
+`v4l2-ctl -d /dev/camera_wrist_right --list-formats-ext`.
 
 ## 4. Calibration
 

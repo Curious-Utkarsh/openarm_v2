@@ -1,0 +1,6 @@
+# Fixed device names for the OpenArm cameras, whatever USB port they are in.
+# The two wrist Arducams report different product names, so they are matched
+# by name instead of by port. Install: see docs/SETUP.md, section 3.
+SUBSYSTEM=="video4linux", ATTR{index}=="0", ATTRS{idVendor}=="04b4", ATTRS{product}=="Arducam B0495*", SYMLINK+="camera_wrist_right"
+SUBSYSTEM=="video4linux", ATTR{index}=="0", ATTRS{idVendor}=="04b4", ATTRS{product}=="Arducam B0496*", SYMLINK+="camera_wrist_left"
+SUBSYSTEM=="video4linux", ATTR{index}=="0", ATTRS{idVendor}=="2b03", ATTRS{idProduct}=="f682", SYMLINK+="camera_head_stereo"
