@@ -314,7 +314,7 @@ check_hardware() {
         ip link show "$can" >/dev/null 2>&1 || notes+="$can missing (CAN adapter unplugged?); "
     done
     for camera in /dev/camera_wrist_right /dev/camera_wrist_left /dev/camera_head_stereo; do
-        if [[ ! -e "$camera" ]]; then notes+="$(basename "$camera") missing; "; continue; fi
+        if [[ ! -e "$camera" ]]; then notes+="$(basename "$camera") missing (openarm check says why); "; continue; fi
         local node speed
         node="$(basename "$(readlink -f "$camera")")"
         speed="$(cat "/sys/class/video4linux/$node/device/../speed" 2>/dev/null || echo 0)"

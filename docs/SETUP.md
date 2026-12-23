@@ -61,8 +61,13 @@ ip -details link show can0    # expect "state ERROR-ACTIVE"
 
 The rules in [`udev/99-openarm-cameras.rules`](../udev/99-openarm-cameras.rules)
 name the cameras by model, so any USB port works: the Arducam **B0495** is
-`camera_wrist_right`, the **B0496** is `camera_wrist_left`, and the ZED-M
-stereo camera is `camera_head_stereo`.
+`camera_wrist_right`, the **B0496** is `camera_wrist_left`, and any
+Stereolabs ZED (ZED, ZED Mini, ZED 2, ZED 2i) is `camera_head_stereo`.
+
+If a name is missing, `openarm check` says why: rules not installed (run
+`./setup.sh`), camera not on USB at all, or on USB without a video device. A
+ZED in the last state usually needs a direct USB 3 port, or its USB-C plug
+flipped at the camera end.
 
 ```bash
 ./setup.sh           # installs the rules (step udev)

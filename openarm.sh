@@ -127,6 +127,74 @@ test_pedal() {
 
 # ---------- hardware ----------
 
+# Say why a /dev/camera_* name is missing: rules not installed, camera not on
+# USB, camera on USB without a video device, or rule not applied.
+usb_model() {  # sysfs USB device -> "vendor:product name"
+    printf '%s:%s %s' "$(cat "$1/idVendor")" "$(cat "$1/idProduct")" \
+        "$(cat "$1/product" 2>/dev/null || echo '?')"
+}
+zed_model() {
+    case "$1" in
+        f582) echo "ZED" ;; f682) echo "ZED Mini" ;; f780) echo "ZED 2" ;;
+        f880) echo "ZED 2i" ;; *) echo "ZED (product $1)" ;;
+    esac
+}
+explain_missing_camera() {
+    local name="$1" vendor pattern device found=0
+    case "$name" in
+        camera_head_stereo) vendor=2b03; pattern="" ;;
+        camera_wrist_right) vendor=04b4; pattern="Arducam B0495" ;;
+        camera_wrist_left)  vendor=04b4; pattern="Arducam B0496" ;;
+        *) return ;;
+    esac
+    if ! cmp -s "$ROOT/udev/99-openarm-cameras.rules" /etc/udev/rules.d/99-openarm-cameras.rules; then
+        echo "        cause: the camera name rules are not installed (or outdated) on this PC."
+        echo "        fix:   $ROOT/setup.sh   (step udev, needs sudo), then replug the camera"
+        return
+    fi
+    for device in /sys/bus/usb/devices/*; do
+        [[ -f "$device/idVendor" && "$(cat "$device/idVendor")" == "$vendor" ]] || continue
+        [[ -z "$pattern" ]] || grep -qs "^$pattern" "$device/product" || continue
+        found=1
+        local speed nodes="" video
+        speed="$(cat "$device/speed" 2>/dev/null)"
+        for video in "$device"/*/video4linux/video*; do
+            [[ -e "$video" ]] && nodes+="$(basename "$video") "
+        done
+        local what; what="$(usb_model "$device")"
+        [[ "$vendor" == 2b03 ]] && what="$(zed_model "$(cat "$device/idProduct")"), $what"
+        if [[ -z "$nodes" ]]; then
+            echo "        cause: on USB ($what, port $(basename "$device"), ${speed} Mb/s)"
+            echo "               but it has no video device."
+            echo "        fix:   plug it straight into a USB 3 port (no hub); flip the USB-C plug"
+            echo "               at the camera end (ZED cables reach USB 3 one way round only);"
+            echo "               try another USB 3 cable. Then check: openarm check"
+        else
+            echo "        cause: seen as $nodes($what) but the name was not created."
+            echo "        fix:   sudo udevadm control --reload-rules && sudo udevadm trigger"
+        fi
+    done
+    if ((!found)); then
+        if [[ "$vendor" == 2b03 ]]; then
+            echo "        cause: no Stereolabs ZED on USB at all (lsusb shows no 2b03 device)."
+        else
+            echo "        cause: no $pattern on USB at all."
+        fi
+        echo "        fix:   check the cable and port; replug; try another USB 3 port."
+    fi
+}
+list_video_devices() {
+    local video
+    echo "  Video devices on this PC:"
+    for video in /sys/class/video4linux/video*; do
+        [[ -e "$video" ]] || { echo "        none"; return; }
+        local usb; usb="$(readlink -f "$video/device/..")"
+        printf '        %-8s index %s  %s  %s Mb/s\n' "$(basename "$video")" \
+            "$(cat "$video/index" 2>/dev/null)" "$(usb_model "$usb" 2>/dev/null)" \
+            "$(cat "$usb/speed" 2>/dev/null || echo '?')"
+    done
+}
+
 check_devices() {
     step "Cameras and KER leader"
     local missing=0 camera
@@ -141,10 +209,12 @@ check_devices() {
                 ok "$camera -> $node, ${speed} Mb/s"
             fi
         else
-            warn "$camera not found (check its USB port and the udev rules)"
+            warn "$camera not found"
+            explain_missing_camera "$(basename "$camera")"
             missing=1
         fi
     done
+    ((missing)) && list_video_devices
     if grep -qsix "$KER_USB_VENDOR" /sys/bus/usb/devices/*/idVendor; then
         ok "KER leader on USB"
     else

@@ -1,6 +1,8 @@
 # Fixed device names for the OpenArm cameras, whatever USB port they are in.
 # The two wrist Arducams report different product names, so they are matched
-# by name instead of by port. Install: see docs/SETUP.md, section 3.
+# by name instead of by port. The head camera is any Stereolabs ZED (vendor
+# 2b03: ZED f582, ZED Mini f682, ZED 2 f780, ZED 2i f880); only its video
+# interface is a video4linux device. Installed by setup.sh.
 SUBSYSTEM=="video4linux", ATTR{index}=="0", ATTRS{idVendor}=="04b4", ATTRS{product}=="Arducam B0495*", SYMLINK+="camera_wrist_right"
 SUBSYSTEM=="video4linux", ATTR{index}=="0", ATTRS{idVendor}=="04b4", ATTRS{product}=="Arducam B0496*", SYMLINK+="camera_wrist_left"
-SUBSYSTEM=="video4linux", ATTR{index}=="0", ATTRS{idVendor}=="2b03", ATTRS{idProduct}=="f682", SYMLINK+="camera_head_stereo"
+SUBSYSTEM=="video4linux", ATTR{index}=="0", ATTRS{idVendor}=="2b03", SYMLINK+="camera_head_stereo"
