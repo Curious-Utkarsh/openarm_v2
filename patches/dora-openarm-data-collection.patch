@@ -1,0 +1,154 @@
+diff --git a/dataflow.yaml b/dataflow.yaml
+index 8cd6427..e329c52 100644
+--- a/dataflow.yaml
++++ b/dataflow.yaml
+@@ -117,10 +117,20 @@ nodes:
+       DIRECTORY: "data/${LEADER:-dummy}-${ROBOT:-dummy}"
+     inputs:
+       command: ui/command
+-      arm_right_action: leader/follower_position_right
+-      arm_left_action: leader/follower_position_left
+-      arm_right_observation: robot/state_right
+-      arm_left_observation: robot/state_left
++      # Deep queues: the recorder pauses briefly while it writes camera
++      # frames, and the default queue of 10 dropped 250 Hz arm samples then.
++      arm_right_action:
++        source: leader/follower_position_right
++        queue_size: 1000
++      arm_left_action:
++        source: leader/follower_position_left
++        queue_size: 1000
++      arm_right_observation:
++        source: robot/state_right
++        queue_size: 1000
++      arm_left_observation:
++        source: robot/state_left
++        queue_size: 1000
+       camera_wrist_right: robot/camera_wrist_right
+       camera_wrist_left: robot/camera_wrist_left
+       camera_head_left: robot/camera_head_left
+@@ -129,3 +139,59 @@ nodes:
+       ker_metadata: leader/metadata
+       elevation_action: robot/elevation_action
+       elevation_observation: robot/elevation_observation
++
++  # Read-only dashboard on http://localhost:8001. It has no outputs.
++  - id: monitor
++    path: ../monitor/monitor.py
++    env:
++      DIRECTORY: "data/${LEADER:-dummy}-${ROBOT:-dummy}"
++      DATA_DIR: "data"
++    inputs:
++      action_right:
++        source: leader/follower_position_right
++        queue_size: 100
++      action_left:
++        source: leader/follower_position_left
++        queue_size: 100
++      obs_right:
++        source: robot/state_right
++        queue_size: 100
++      obs_left:
++        source: robot/state_left
++        queue_size: 100
++      status_right:
++        source: robot/status_right
++        queue_size: 100
++      status_left:
++        source: robot/status_left
++        queue_size: 100
++      elevation_action:
++        source: robot/elevation_action
++        queue_size: 100
++      elevation_observation:
++        source: robot/elevation_observation
++        queue_size: 100
++      command:
++        source: ui/command
++        queue_size: 100
++      arm_command:
++        source: ui/arm_command
++        queue_size: 100
++      ker_metadata:
++        source: leader/metadata
++        queue_size: 100
++      camera_wrist_right:
++        source: robot/camera_wrist_right
++        queue_size: 1
++      camera_wrist_left:
++        source: robot/camera_wrist_left
++        queue_size: 1
++      camera_head_left:
++        source: robot/camera_head_left
++        queue_size: 1
++      camera_head_right:
++        source: robot/camera_head_right
++        queue_size: 1
++      camera_ceiling:
++        source: robot/camera_ceiling
++        queue_size: 1
+diff --git a/metadata_pedestal.yaml b/metadata_pedestal.yaml
+index 4ab135c..c972dfc 100644
+--- a/metadata_pedestal.yaml
++++ b/metadata_pedestal.yaml
+@@ -12,12 +12,14 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ 
+-location: Lab
+-operator: Tester
++location: NxtWave Robotics Lab
++operator: Kumar Utkarsh
+ 
+ tasks:
+-  - prompt: Pick a spoon.
+-    description: Pick a spoon on a table.
++  - prompt: Hand over the object from the right arm to the left arm.
++    description: >-
++      Bimanual handover. The right arm picks up the object, hands it to the
++      left arm, and the left arm places it at the target.
+ 
+ equipment:
+   id: Test
+diff --git a/modules/robot-dummy.yaml b/modules/robot-dummy.yaml
+index 9f38080..0a7c39b 100644
+--- a/modules/robot-dummy.yaml
++++ b/modules/robot-dummy.yaml
+@@ -50,6 +50,7 @@ nodes:
+       # Event ID is only used. Event value isn't used.
+       request_position: _mod/position_right
+       move_position: _mod/position_right
++      command: _mod/arm_command
+     outputs:
+       - position
+       - status
+@@ -59,6 +60,7 @@ nodes:
+     inputs:
+       request_position: _mod/position_left
+       move_position: _mod/position_left
++      command: _mod/arm_command
+     outputs:
+       - position
+       - status
+diff --git a/modules/robot-pedestal.yaml b/modules/robot-pedestal.yaml
+index 00bc68a..31843b3 100644
+--- a/modules/robot-pedestal.yaml
++++ b/modules/robot-pedestal.yaml
+@@ -46,7 +46,7 @@ module:
+ nodes:
+   - id: right
+     path: ../dora-openarm
+-    args: "--side right --align-trigger gripper --config openarm_pedestal"
++    args: "--side right --align-trigger gripper --config openarm_pedestal --home-duration 6"
+     inputs:
+       # Event ID is only used. Event value isn't used.
+       request_state: _mod/position_right
+@@ -58,7 +58,7 @@ nodes:
+ 
+   - id: left
+     path: ../dora-openarm
+-    args: "--side left --align-trigger gripper --config openarm_pedestal"
++    args: "--side left --align-trigger gripper --config openarm_pedestal --home-duration 6"
+     inputs:
+       request_state: _mod/position_left
+       move_position: _mod/position_left

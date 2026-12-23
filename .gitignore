@@ -1,5 +1,9 @@
-# Recordings and converted datasets are large: keep them out of git.
+# Upstream code, downloaded by setup.sh at the commits in upstream.lock.
+/dora-openarm-data-collection/
+/openarm_dataset/
+/lerobot/
+# Environments and data, made on each PC.
+/.venv-convert/
 /datasets/
 __pycache__/
 *.pyc
-/.venv-convert/

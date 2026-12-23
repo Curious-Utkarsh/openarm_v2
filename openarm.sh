@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # openarm-launcher: one command to calibrate, teleoperate and record OpenArm v2.
 #
-#   bash openarm.sh install    install once; afterwards type OpenARM (or openarm)
+#   ./setup.sh                 first time on a PC: installs everything
+#   bash openarm.sh install    adds the command (setup.sh does this for you)
 #
 #   openarm                    checks -> CAN up -> calibrate both arms -> web UI
 #   openarm --no-cal           same, without calibration
@@ -10,9 +11,11 @@
 #   openarm pedal              test the foot pedal; nothing moves
 #   openarm test               run the web UI with simulated arms and cameras
 #   openarm view               browse recordings in the dashboard; nothing moves
+#   openarm doctor             diagnose the installation; changes nothing
+#   openarm setup              diagnose and repair the installation
 #
 # Optional settings (environment variables):
-#   OPENARM_DIR   path of dora-openarm-data-collection, if not auto-detected
+#   OPENARM_DIR   path of dora-openarm-data-collection (default: next to this script)
 #   PORT          web UI port (default 8000)
 #   SESSION       dataset name (default session_<date>_<time>)
 #   MONITOR_PORT  dashboard port (default 8001)
@@ -29,12 +32,14 @@ KER_USB_VENDOR=303a
 export PORT="${PORT:-8000}"
 export MONITOR_PORT="${MONITOR_PORT:-8001}"
 export PATH="$HOME/.local/bin:$PATH"
+# The workspace is wherever this script really lives (the command is a link).
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 
 step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32mOK\033[0m    %s\n' "$*"; }
 warn() { printf '  \033[33mWARN\033[0m  %s\n' "$*"; }
 die()  { printf '\n\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
-usage() { sed -n '2,20s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '2,/^$/s/^# \{0,1\}//p' "$ROOT/openarm.sh"; }
 
 confirm() {  # default answer is No
     local answer=""
@@ -45,14 +50,14 @@ confirm() {  # default answer is No
 # ---------- install ----------
 
 install_launcher() {
-    local bin="$HOME/.local/bin" source
-    source="$(readlink -f "$0")"
+    local bin="$HOME/.local/bin"
     mkdir -p "$bin"
     if [[ -e "$bin/openarm" ]] && ! grep -q '^# openarm-launcher:' "$bin/openarm"; then
         die "$bin/openarm already exists and is a different program."
     fi
-    [[ "$source" == "$(readlink -f "$bin/openarm")" ]] \
-        || install -m 755 "$source" "$bin/openarm"
+    # A link, not a copy: the command always runs this workspace's script.
+    chmod +x "$ROOT/openarm.sh" "$ROOT/setup.sh" 2>/dev/null || true
+    ln -sfn "$ROOT/openarm.sh" "$bin/openarm"
     ln -sfn openarm "$bin/OpenARM"
     ln -sfn openarm "$bin/OpenArm"
     # shellcheck disable=SC2016
@@ -66,22 +71,14 @@ install_launcher() {
 
 enter_project() {
     step "Environment"
-    local dir
-    if [[ -n "${OPENARM_DIR:-}" ]]; then
-        [[ -f "$OPENARM_DIR/dataflow.yaml" ]] || die "No dataflow.yaml in OPENARM_DIR=$OPENARM_DIR"
-    else
-        for dir in "$HOME/openarm/dora-openarm-data-collection" \
-                   "$HOME/dora-openarm-data-collection"; do
-            if [[ -f "$dir/dataflow.yaml" ]]; then OPENARM_DIR="$dir"; break; fi
-        done
-    fi
-    [[ -n "${OPENARM_DIR:-}" ]] \
-        || die "dora-openarm-data-collection not found. Set OPENARM_DIR to its path."
+    OPENARM_DIR="${OPENARM_DIR:-$ROOT/dora-openarm-data-collection}"
+    [[ -f "$OPENARM_DIR/dataflow.yaml" ]] \
+        || die "No dataflow.yaml in $OPENARM_DIR. Run: $ROOT/setup.sh"
     cd "$OPENARM_DIR"
 
     # Keep an active Conda environment from leaking into uv's .venv.
     unset CONDA_PREFIX CONDA_DEFAULT_ENV PYTHONHOME
-    command -v uv >/dev/null || die "uv is not installed."
+    command -v uv >/dev/null || die "uv is not installed. Run: $ROOT/setup.sh"
     [[ -f .venv/bin/activate ]] || uv sync --locked
     # shellcheck disable=SC1091
     source .venv/bin/activate
@@ -287,6 +284,8 @@ main() {
         --no-cal)         calibrate=0 ;;
         calibrate|check|pedal|test|view) mode="$1" ;;
         install)          install_launcher; return ;;
+        doctor)           exec "$ROOT/setup.sh" --check ;;
+        setup)            shift; exec "$ROOT/setup.sh" "$@" ;;
         -h|--help|help)   usage; return ;;
         *)                usage; die "Unknown option: $1" ;;
     esac
@@ -310,7 +309,7 @@ main() {
 
     if [[ "$mode" == view ]]; then
         enter_project
-        python ../monitor/monitor.py --offline
+        python "$ROOT/monitor/monitor.py" --offline
         return
     fi
 

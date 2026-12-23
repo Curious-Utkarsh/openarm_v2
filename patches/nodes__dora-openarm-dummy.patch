@@ -1,0 +1,26 @@
+diff --git a/src/dora_openarm_dummy/main.py b/src/dora_openarm_dummy/main.py
+index 7b68ee8..1308bf0 100644
+--- a/src/dora_openarm_dummy/main.py
++++ b/src/dora_openarm_dummy/main.py
+@@ -32,12 +32,19 @@ def main():
+ 
+         # Main process
+         event_id = event["id"]
+-        if event_id == "request_position":
++        if event_id == "command":
++            # Report start / pause like a real arm, so the UI can be tested.
++            command = event["value"][0].as_py()
++            status = {"start": "aligned", "stop": "stopped", "home": "stopped"}.get(command)
++            if status:
++                initialized = True
++                node.send_output("status", pa.array([status]))
++        elif event_id == "request_position":
+             node.send_output("position", position)
+         elif event_id == "move_position":
+             if not initialized:
+                 initialized = True
+-                node.send_output("status", pa.array(["ready"]))
++                node.send_output("status", pa.array(["aligned"]))
+             value = event["value"]
+             if isinstance(value, pa.StructArray):
+                 position = value.field("new_position")

@@ -1,0 +1,4 @@
+# Let the logged-in user (and the plugdev group) open the OpenArm KER leader,
+# which is read as a raw USB device (vendor 303a, product 4002) through libusb.
+# Installed by setup.sh.
+SUBSYSTEM=="usb", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="4002", MODE="0660", GROUP="plugdev", TAG+="uaccess"

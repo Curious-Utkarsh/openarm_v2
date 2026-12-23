@@ -1,0 +1,295 @@
+diff --git a/src/dora_openarm_data_collection_ui/main.py b/src/dora_openarm_data_collection_ui/main.py
+index 146b124..89fcf16 100644
+--- a/src/dora_openarm_data_collection_ui/main.py
++++ b/src/dora_openarm_data_collection_ui/main.py
+@@ -64,6 +64,7 @@ class State:
+     episode_number: int = 0
+     task_index: int = 0
+     task_title: str = ""
++    task_count: int = 0
+     arm_status_right: str = "stopped"
+     arm_status_left: str = "stopped"
+ 
+@@ -355,6 +356,9 @@ def next_task():
+ 
+ def _command_start():
+     """Start a new episode."""
++    # A repeated press must not start twice: it crashes the recorder.
++    if state.collecting:
++        return
+     node.send_output(
+         "command",
+         pa.array(["start"]),
+@@ -370,6 +374,8 @@ def _command_start():
+ 
+ def _command_success():
+     """Finish the current episode successfully."""
++    if not state.collecting:
++        return
+     node.send_output("command", pa.array(["success"]))
+     state.collecting = False
+     state.episode_number += 1
+@@ -378,6 +384,8 @@ def _command_success():
+ 
+ def _command_fail():
+     """Finish the current episode unsuccessfully."""
++    if not state.collecting:
++        return
+     node.send_output("command", pa.array(["fail"]))
+     state.collecting = False
+     state.episode_number += 1
+@@ -396,10 +404,15 @@ def _command_arm_start():
+ 
+ 
+ def _command_arm_stop():
+-    """Pause (stop) the arm(s)."""
++    """Pause (stop) the arm(s): elbows folded, then motors off."""
+     node.send_output("arm_command", pa.array(["stop"]))
+ 
+ 
++def _command_arm_home():
++    """Move the arm(s) slowly to the straight home pose, then motors off."""
++    node.send_output("arm_command", pa.array(["home"]))
++
++
+ @app.get("/", response_class=HTMLResponse)
+ def _root(request: Request):
+     """Render the main HTML."""
+@@ -438,6 +451,8 @@ def _fail(request: Request):
+ @app.post("/cancel")
+ def _cancel(request: Request):
+     """Cancel the current episode."""
++    if not state.collecting:
++        return RedirectResponse(request.url_for("_root"), 303)
+     node.send_output("command", pa.array(["cancel"]))
+     state.collecting = False
+     state.episode_number += 1
+@@ -552,6 +567,22 @@ def _quit(request: Request):
+     return RedirectResponse(request.url_for("_root"), 303)
+ 
+ 
++@app.post("/save-quit")
++def _save_quit(request: Request):
++    """Save the current episode (if any), send the arms home, then quit.
++
++    `home` brings the arms slowly to the straight home pose before their
++    motors are switched off (Pause with `b` folds the elbows instead).
++    """
++    if state.running:
++        if state.collecting:
++            _command_success()
++        if not state.arm_status_right == state.arm_status_left == "stopped":
++            _command_arm_home()
++        _command_quit()
++    return RedirectResponse(request.url_for("_root"), 303)
++
++
+ @app.post("/arm/start")
+ def _arm_start(request: Request):
+     """Start (power on) the arm(s)."""
+@@ -646,7 +677,12 @@ async def _main_dora(server):
+ 
+ 
+ async def _main_async():
+-    config = uvicorn.Config(app, port=port, log_level="info")
++    # A browser tab keeps /events open forever. Without a time limit, Quit
++    # waits for every tab to close, and the arms (which wait for this node)
++    # never run their stop moves.
++    config = uvicorn.Config(
++        app, port=port, log_level="info", timeout_graceful_shutdown=2
++    )
+     server = uvicorn.Server(config)
+ 
+     task_uvicorn = asyncio.create_task(_main_uvicorn(server))
+@@ -693,6 +729,7 @@ def main():
+     port = args.port
+     metadata = load_yaml(args.metadata_file)
+     tasks = metadata["tasks"]
++    state.task_count = len(tasks)
+     state.task_title = tasks[state.task_index]["prompt"]
+ 
+     node = dora.Node()
+diff --git a/src/dora_openarm_data_collection_ui/templates/root.html b/src/dora_openarm_data_collection_ui/templates/root.html
+index f5820ce..4012053 100644
+--- a/src/dora_openarm_data_collection_ui/templates/root.html
++++ b/src/dora_openarm_data_collection_ui/templates/root.html
+@@ -401,10 +401,10 @@
+       <form id="quit-form" action="{{ url_for("_quit") }}" method="post">
+         <input class="big-button quit" type="submit" value="Quit">
+       </form>
++      <form id="save-quit-form" action="{{ url_for("_save_quit") }}" method="post" hidden></form>
+     {% endif -%}
+ 
+     <script>
+-      const LONG_PRESS_MS = 1000;
+       // A start->finish toggle is two separate <form> submits (page
+       // navigations, since these POST and 303-redirect), so we can't just
+       // debounce the keypress -- we need to remember when recording
+@@ -412,9 +412,10 @@
+       // survives the navigation between the two within the same tab.
+       const MIN_RECORDING_MS = 1000;
+       const RECORDING_STARTED_KEY = "collectingStartedAt";
+-      let skipTimer = null;
+-      let cancelTimer = null;
+-      let armTimer = null;
++      // A second `a` press within this time makes it a double press.
++      const DOUBLE_PRESS_MS = 800;
++      const TASK_COUNT = Number("{{ state.task_count }}");
++      let singleTapTimer = null;
+       let cooldownToastTimer = null;
+       const focusableElements = [...document.querySelectorAll('input')];
+ 
+@@ -430,9 +431,10 @@
+         return Date.now() - getRecordingStartedAt() < MIN_RECORDING_MS;
+       }
+ 
+-      function showCooldownToast() {
++      function showCooldownToast(message = "Recording too short — hold on a sec") {
+         const toast = document.getElementById("cooldown-toast");
+         if (!toast) return;
++        toast.textContent = message;
+         toast.classList.add("show");
+         clearTimeout(cooldownToastTimer);
+         cooldownToastTimer = setTimeout(() => toast.classList.remove("show"), 800);
+@@ -441,39 +443,59 @@
+       document.addEventListener("keydown", function(event) {
+         if (event.repeat) return;
+ 
++        // `c`: start an episode, press again to save it as Success.
+         if (event.key.toLowerCase() === "c") {
+-          if (!skipTimer) {
+-            skipTimer = setTimeout(() => {
+-              skipTimer = null;
+-              const skipForm = document.getElementById("skip-form");
+-              if (skipForm) skipForm.submit();
+-            }, LONG_PRESS_MS);
++          const finishForm = document.getElementById("finish-form");
++          const startForm = document.getElementById("start-form");
++          if (finishForm) {
++            if (recordingTooShort()) {
++              showCooldownToast();
++              return;
++            }
++            finishForm.submit();
++          } else if (startForm) {
++            setRecordingStartedAt(Date.now());
++            startForm.submit();
+           }
+         }
+ 
++        // `b`: start the arms, press again to pause them.
+         if (event.key.toLowerCase() === "b") {
+-          // `b` is quit (short press) / arm start-pause toggle (long press).
+-          // The toggle works on both the start and collecting panels.
+-          if (!armTimer) {
+-            armTimer = setTimeout(() => {
+-              armTimer = null;
+-              const armForm =
+-                document.getElementById("arm-start-form") ||
+-                document.getElementById("arm-stop-form");
+-              if (armForm) armForm.submit();
+-            }, LONG_PRESS_MS);
+-          }
++          const armForm =
++            document.getElementById("arm-start-form") ||
++            document.getElementById("arm-stop-form");
++          if (armForm) armForm.submit();
+         }
+ 
++        // `a`: single press skips the task (saved as Fail while recording),
++        // double press saves, sends the arms home and quits.
+         if (event.key.toLowerCase() === "a") {
+-          // While collecting, `a` is fail (short) / cancel (long press).
+-          if (!document.getElementById("start-form") && !cancelTimer) {
+-            cancelTimer = setTimeout(() => {
+-              cancelTimer = null;
+-              const cancelForm = document.getElementById("cancel-form");
+-              if (cancelForm) cancelForm.submit();
+-            }, LONG_PRESS_MS);
++          if (singleTapTimer) {
++            clearTimeout(singleTapTimer);
++            singleTapTimer = null;
++            const saveQuitForm = document.getElementById("save-quit-form");
++            if (saveQuitForm) saveQuitForm.submit();
++            return;
+           }
++          // Wait to see whether a second press follows.
++          singleTapTimer = setTimeout(() => {
++            singleTapTimer = null;
++            const failForm = document.getElementById("fail-form");
++            const skipForm = document.getElementById("skip-form");
++            if (failForm) {
++              if (recordingTooShort()) {
++                showCooldownToast();
++                return;
++              }
++              failForm.submit();
++            } else if (skipForm) {
++              if (TASK_COUNT === 1) {
++                showCooldownToast("Only one task — nothing to skip to");
++                return;
++              }
++              skipForm.submit();
++            }
++          }, DOUBLE_PRESS_MS);
+         }
+         if (event.key.toLowerCase() === "h") {
+           const current = focusableElements.indexOf(document.activeElement);
+@@ -494,57 +516,6 @@
+         }
+       });
+ 
+-      document.addEventListener("keyup", (event) => {
+-        if (event.key.toLowerCase() === "c") {
+-          if (skipTimer) {
+-            clearTimeout(skipTimer);
+-            skipTimer = null;
+-
+-            const startForm = document.getElementById("start-form");
+-            const finishForm = document.getElementById("finish-form");
+-
+-            if (finishForm) {
+-              if (recordingTooShort()) {
+-                showCooldownToast();
+-                return;
+-              }
+-              finishForm.submit();
+-            }
+-
+-            if (startForm) {
+-              setRecordingStartedAt(Date.now());
+-              startForm.submit();
+-            }
+-          }
+-        }
+-
+-        if (event.key.toLowerCase() === "b") {
+-          // Short press (timer still pending): quit. A long press already
+-          // fired the arm toggle from the timer, so do nothing here.
+-          if (armTimer) {
+-            clearTimeout(armTimer);
+-            armTimer = null;
+-            const quitForm = document.getElementById("quit-form");
+-            if (quitForm) quitForm.submit();
+-          }
+-        }
+-
+-        if (event.key.toLowerCase() === "a") {
+-          if (cancelTimer) {
+-            clearTimeout(cancelTimer);
+-            cancelTimer = null;
+-            const failForm = document.getElementById("fail-form");
+-            if (failForm) {
+-              if (recordingTooShort()) {
+-                showCooldownToast();
+-                return;
+-              }
+-              failForm.submit();
+-            }
+-          }
+-        }
+-      });
+-
+       const eventSource = new EventSource("/events?since={{ state_version }}");
+       eventSource.onmessage = () => {
+         location.reload();

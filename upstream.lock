@@ -1,0 +1,6 @@
+# Upstream repositories that setup.sh downloads next to this file, at these
+# exact commits. Our changes to them are in patches/. Columns: folder, git URL,
+# commit. Submodules of a repository come at the commits that commit pins.
+dora-openarm-data-collection  https://github.com/enactic/dora-openarm-data-collection.git  13f67dc0b404d85827c4d980941194902a4d0b6b
+openarm_dataset               https://github.com/enactic/openarm_dataset.git               3d291fe8a71153de03d76ca9a70c4fdb88fc1929
+lerobot                       https://github.com/huggingface/lerobot.git                   7b8becc3678ce997f3ed942d2f46db538642b266

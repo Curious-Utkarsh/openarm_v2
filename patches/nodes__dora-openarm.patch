@@ -1,0 +1,103 @@
+diff --git a/src/dora_openarm/main.py b/src/dora_openarm/main.py
+index 42c3f5c..ec43057 100644
+--- a/src/dora_openarm/main.py
++++ b/src/dora_openarm/main.py
+@@ -34,6 +34,25 @@ class ArmStatus(str, enum.Enum):
+     ALIGNED = "aligned"
+ 
+ 
++class Driver(openarm_driver.SingleArmDriver):
++    """SingleArmDriver that can stop at a home pose instead of its stop pose.
++
++    `stop()` normally runs the config's stop moves. With `go_home` set it
++    moves slowly to `home_position` instead, then switches the motors off.
++    """
++
++    home_position = None
++    home_duration = 6.0
++    go_home = False
++
++    def _on_stop(self):
++        if self.go_home and self.home_position is not None:
++            return self.smooth_move(
++                self.home_position, hz=100, duration=self.home_duration
++            )
++        return super()._on_stop()
++
++
+ @dataclasses.dataclass
+ class AlignState:
+     """State for alignment."""
+@@ -258,6 +277,19 @@ def main():
+         default=_env_flag("REFRESH", True),
+         help="Refresh OpenArm on every request to make it more accurate.",
+     )
++    parser.add_argument(
++        "--home-position",
++        default=[0.0] * 8,
++        help="Joint targets of the `home` command [rad] (default: all 0, straight).",
++        nargs=8,
++        type=float,
++    )
++    parser.add_argument(
++        "--home-duration",
++        default=6.0,
++        help="Duration of the move to home [s] (default: 6).",
++        type=float,
++    )
+     parser.add_argument(
+         "--start-on-startup",
+         action=argparse.BooleanOptionalAction,
+@@ -275,15 +307,19 @@ def main():
+     start_epoch = 0
+     ready_status = ArmStatus.ALIGNED if args.align else ArmStatus.STARTED
+ 
++    def new_driver():
++        driver = Driver(name, config, can_interface=args.can_interface)
++        driver.home_position = np.array(args.home_position, dtype=np.float32)
++        driver.home_duration = args.home_duration
++        return driver
++
+     def output_metadata(metadata: dict | None = None) -> dict:
+         result = dict(metadata or {})
+         result["start_epoch"] = start_epoch
+         return result
+ 
+     if args.start_on_startup:
+-        arm = openarm_driver.SingleArmDriver(
+-            name, config, can_interface=args.can_interface
+-        )
++        arm = new_driver()
+         arm.start()
+         start_epoch += 1
+         align_state = (
+@@ -306,9 +342,7 @@ def main():
+                 if arm is not None:
+                     arm.stop()  # Stop the existing session before replacing it
+                 # Re-initialize the arm to ensure a fresh start
+-                arm = openarm_driver.SingleArmDriver(
+-                    name, config, can_interface=args.can_interface
+-                )
++                arm = new_driver()
+                 arm.start()
+                 start_epoch += 1
+                 align_state = (
+@@ -320,7 +354,9 @@ def main():
+                 node.send_output(
+                     "status", pa.array([status]), output_metadata(event["metadata"])
+                 )
+-            elif command == "stop":
++            elif command in ("stop", "home"):
++                # stop: the config's stop moves (elbow folded), motors off.
++                # home: slowly to --home-position, motors off.
+                 status = ArmStatus.STOPPED
+                 node.send_output(
+                     "status",
+@@ -328,6 +364,7 @@ def main():
+                     output_metadata(event["metadata"]),
+                 )
+                 if arm is not None:
++                    arm.go_home = command == "home"
+                     arm.stop()
+                     arm = None  # Drop the instance to free resources
+                 align_state = None
