@@ -11,6 +11,8 @@
 #   openarm pedal              test the foot pedal; nothing moves
 #   openarm test               run the web UI with simulated arms and cameras
 #   openarm view               browse recordings in the dashboard; nothing moves
+#   openarm upload --repo-id USER/NAME   upload new sessions to Hugging Face
+#   openarm hf-login           log in to Hugging Face once (stores a token)
 #   openarm doctor             diagnose the installation; changes nothing
 #   openarm setup              diagnose and repair the installation
 #
@@ -275,6 +277,21 @@ EOF
     return "$status"
 }
 
+# ---------- Hugging Face ----------
+
+# Python with openarm_dataset and huggingface_hub: the converter environment
+# if it is installed, otherwise a cached throwaway environment made by uv.
+run_tools_python() {
+    unset CONDA_PREFIX CONDA_DEFAULT_ENV PYTHONHOME VIRTUAL_ENV
+    if "$ROOT/.venv-convert/bin/python" -c "import openarm_dataset, huggingface_hub" 2>/dev/null; then
+        "$ROOT/.venv-convert/bin/python" "$@"
+    else
+        [[ -d "$ROOT/openarm_dataset" ]] || die "openarm_dataset is missing. Run: $ROOT/setup.sh"
+        uv run --quiet --no-project --python 3.12 --with-editable "$ROOT/openarm_dataset" \
+            --with huggingface_hub python "$@"
+    fi
+}
+
 # ---------- main ----------
 
 main() {
@@ -285,6 +302,8 @@ main() {
         calibrate|check|pedal|test|view) mode="$1" ;;
         install)          install_launcher; return ;;
         doctor)           exec "$ROOT/setup.sh" --check ;;
+        upload)           shift; run_tools_python "$ROOT/tools/upload_sessions.py" "$@"; return ;;
+        hf-login)         run_tools_python -c "from huggingface_hub import login; login()"; return ;;
         setup)            shift; exec "$ROOT/setup.sh" "$@" ;;
         -h|--help|help)   usage; return ;;
         *)                usage; die "Unknown option: $1" ;;

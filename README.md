@@ -19,13 +19,25 @@ turn them into training data.
 
 ## Quick start
 
+On a new PC (Ubuntu 22.04 or 24.04), clone anywhere and run the setup script.
+It installs and checks everything; run it again whenever something breaks.
+
 ```bash
-bash openarm.sh install     # once: adds the `openarm` / `OpenARM` command
+git clone https://github.com/Curious-Utkarsh/openarm_v2.git
+cd openarm_v2
+./setup.sh                  # installs everything; asks for sudo once
+openarm doctor              # later: diagnose only, changes nothing
+```
+
+Then:
+
+```bash
 openarm check               # cameras, KER and CAN present? nothing moves
 openarm test                # whole pipeline with simulated arms and cameras
 openarm                     # CAN up -> calibrate -> record on the real arms
 openarm --no-cal            # same, keeping the stored calibration
 openarm view                # browse recordings without starting the robot
+openarm upload              # upload new recordings to Hugging Face
 ```
 
 | Page | URL | What it is for |
@@ -38,22 +50,27 @@ Both open by themselves when a session starts. They listen only on this
 computer. To watch from another machine, start the session with
 `MONITOR_HOST=0.0.0.0` and open `http://<this-pc>:8001`.
 
-The full setup (installing, CAN, udev rules for the cameras, calibration) is in
-[docs/SETUP.md](docs/SETUP.md).
+What `setup.sh` does, and the rest of the setup (CAN, calibration, foot
+pedal), is in [docs/SETUP.md](docs/SETUP.md).
 
 ## Folders
 
 | Folder | Kind | What it is |
 |---|---|---|
-| `openarm.sh` | ours | One-command launcher: checks, CAN, calibration, session |
+| `setup.sh` | ours | Installs and diagnoses the whole workspace |
+| `openarm.sh` | ours | One-command launcher: checks, CAN, calibration, session, upload |
 | `monitor/` | ours | The dashboard (`monitor.py` + `dashboard.html`) |
+| `tools/` | ours | MCAP converter, Hugging Face uploader |
+| `udev/` | ours | Camera names and KER permission rules |
+| `upstream.lock`, `patches/` | ours | Which upstream commits to use, and our changes to them |
 | `docs/` | ours | Setup guide |
-| `dora-openarm-data-collection/` | upstream + local changes | The dora dataflow that teleoperates and records |
-| `openarm_dataset/` | upstream | Validate, repair, merge, convert, upload recordings |
+| `dora-openarm-data-collection/` | upstream + patches | The dora dataflow that teleoperates and records |
+| `openarm_dataset/` | upstream | Validate, repair, merge, convert recordings |
 | `lerobot/` | upstream | Training framework (Hugging Face LeRobot) |
 
-The three upstream folders are git submodules. Local changes are committed
-on a `local` branch in each repository that has them (see below).
+The three upstream folders are not in this repository: `setup.sh` downloads
+them at the commits in `upstream.lock` and applies `patches/`. Recordings are
+not in git either; they go to Hugging Face (see below).
 
 ## The robot setup
 
@@ -150,20 +167,14 @@ Recordings stay in OpenArm format. From there you can make whichever format you 
 | LeRobot v2.1 / GR00T | `--format lerobot_v2.1` / `--format gr00t` | Fixed clock (sync) |
 | **MCAP** (Foxglove viewing) | `tools/openarm_to_mcap.py <in> <out-dir>` | Original timestamps (async), one file per episode |
 
-The converters run in `.venv-convert`, an environment built on top of the
-Conda env `lerobot` (it reuses its LeRobot and PyTorch, and leaves the Conda
-env unchanged). Create it once:
+The converters run in `.venv-convert`, which `setup.sh` creates with
+LeRobot, PyTorch, `openarm_dataset` and `mcap`. To reuse a Python that already
+has LeRobot and PyTorch (for example a Conda env) instead of downloading them
+again: `LEROBOT_PYTHON=/path/to/env/bin/python ./setup.sh`.
+
+Typical flow, from the workspace folder:
 
 ```bash
-cd ~/openarm
-uv venv --python ~/anaconda3/envs/lerobot/bin/python --system-site-packages .venv-convert
-VIRTUAL_ENV=.venv-convert uv pip install -e ./openarm_dataset mcap
-```
-
-Typical flow:
-
-```bash
-cd ~/openarm
 C=.venv-convert/bin
 DATA=dora-openarm-data-collection/data/ker-pedestal
 $C/openarm-dataset-merge $DATA/session_* -o datasets/merged      # one dataset
@@ -178,7 +189,7 @@ $C/python tools/openarm_to_mcap.py datasets/merged datasets/mcap  # optional
 
 Load the LeRobot output with
 `LeRobotDataset("local/openarm", root="datasets/lerobot")` and train with
-`lerobot-train` in the Conda env `lerobot`. Merging needs the same dataset
+`.venv-convert/bin/lerobot-train`. Merging needs the same dataset
 version, equipment and frequencies in every session; tasks are combined by
 prompt.
 
@@ -186,6 +197,39 @@ MCAP files hold the raw recording: `/arms/<side>/obs` (position, velocity,
 effort), `/arms/<side>/action` (position), and `/cameras/<name>` as
 `foxglove.CompressedImage`, each at its recorded rate. The file is about 1.7×
 the size of the JPEGs (images are base64 text inside JSON messages).
+
+## Uploading recordings to Hugging Face
+
+Recordings are never committed to git. They go to a Hugging Face **dataset
+repository**, one folder per session, in OpenArm format (so they can be
+downloaded and converted to LeRobot or MCAP anywhere).
+
+```bash
+openarm hf-login                                  # once per PC: paste a write token
+openarm upload --repo-id USER/openarm-handover --private   # first time
+openarm upload                                    # later: uploads only new sessions
+openarm upload --delete-local                     # ...and frees the disk afterwards
+openarm upload --dry-run                          # show what would be uploaded
+```
+
+- Make the token at https://huggingface.co/settings/tokens with **write**
+  access. It is stored in `~/.cache/huggingface/token`, never in this repo.
+- The repository id is remembered in `.openarm-upload` (kept out of git), or
+  set `HF_DATASET_REPO=USER/NAME`. `--private` only matters when the
+  repository is created.
+- Each session lands in `sessions/<leader>-<robot>/<session>/`. Before
+  upload, each camera's JPEGs are packed into one `.tar` (lossless,
+  `openarm_dataset` reads both layouts).
+- After upload, file sizes on the Hub are compared with the local files. Only
+  then is the session marked uploaded (`.uploaded.json` inside it) and, with
+  `--delete-local`, removed from this PC. Sessions that fail stay on disk.
+
+Download on another PC:
+
+```bash
+.venv-convert/bin/hf download USER/openarm-handover --repo-type dataset \
+    --include "sessions/ker-pedestal/*" --local-dir datasets/hub
+```
 
 ## Things to know
 
@@ -202,8 +246,9 @@ the size of the JPEGs (images are base64 text inside JSON messages).
   arms' pose before closing its grippers. Ctrl+C during calibration cuts torque
   and the arm can drop. Keep the E-stop in reach.
 - **Do not run two sessions at once**; `openarm` refuses to.
-- **Camera device names** depend on the USB port. If a camera moves to another
-  port, update `/etc/udev/rules.d/99-openarm-cameras.rules` (see docs/SETUP.md).
+- **Camera device names** come from the camera model (`udev/99-openarm-cameras.rules`),
+  so any USB port works. Use USB 3 ports and cables for the wrist cameras:
+  `openarm check` warns when a camera is on USB 2.
 
 ## Local changes to upstream code
 
@@ -214,9 +259,14 @@ the size of the JPEGs (images are base64 text inside JSON messages).
 | `…/nodes/dora-openarm` | `home` arm command: slowly to a straight pose, then motors off. |
 | `…/nodes/dora-openarm-dummy` | Reports `aligned` / `stopped` like a real arm. |
 
-They are committed on a branch named `local` in each repository. Those
-commits exist only on this computer: back up the workspace or push the
-branches to your own forks before relying on them elsewhere.
+They are kept as patch files in `patches/` and applied by `setup.sh`. To
+change upstream code: edit it in the downloaded folder, then regenerate the
+patch, for example
+`git -C dora-openarm-data-collection/nodes/dora-openarm diff > patches/nodes__dora-openarm.patch`
+(the parent repository's patch must leave out submodules:
+`git -C dora-openarm-data-collection diff --ignore-submodules=all`).
+To move to newer upstream code, change the commits in `upstream.lock`, run
+`./setup.sh`, and fix any patch it reports as conflicting.
 
 ### Dashboard internals
 

@@ -1,26 +1,46 @@
 # Setup
 
-Everything here was done once on this computer. Repeat it on a new machine.
+## 1. Software: `setup.sh`
 
-## 1. Software
+On a new PC (Ubuntu 22.04 or 24.04, x86_64), clone the repository anywhere
+and run:
 
 ```bash
-# uv (Python package manager used by the dataflow)
-curl -LsSf https://astral.sh/uv/install.sh | sh
-source $HOME/.local/bin/env
-sudo apt install -y build-essential v4l-utils
-
-# This workspace with its upstream repositories
-git clone --recurse-submodules <this-repo> ~/openarm
-cd ~/openarm/dora-openarm-data-collection
-conda deactivate 2>/dev/null   # a Conda env would clash with uv's .venv
-uv sync --locked               # Python 3.12, dora 1.0.1, all nodes
-
-cd ~/openarm && bash openarm.sh install
+git clone https://github.com/Curious-Utkarsh/openarm_v2.git
+cd openarm_v2
+./setup.sh
 ```
 
-LeRobot (training) lives in the Conda env `lerobot`:
-`conda activate lerobot`, then work in `~/openarm/lerobot`.
+It checks each part below, installs or repairs whatever is missing, and ends
+with a summary table. Run it again any time something breaks;
+`./setup.sh --check` (or `openarm doctor`) only diagnoses and changes nothing.
+
+| Step | Checks | Repairs with |
+|---|---|---|
+| `system` | Linux with apt | (reports only) |
+| `apt` | git, curl, build-essential, iproute2, can-utils, v4l-utils, usbutils, libusb, ffmpeg | `sudo apt-get install` |
+| `uv` | the uv Python manager | the official installer, into `~/.local/bin` |
+| `repos` | upstream code at the commits in `upstream.lock`, submodules downloaded | `git clone` + `checkout` |
+| `patches` | our changes in `patches/` applied | `git apply` (stops if local edits conflict) |
+| `venv` | `dora-openarm-data-collection/.venv` with dora and the patched nodes | `uv sync --locked` |
+| `launcher` | `~/.local/bin/openarm` links to this folder's `openarm.sh`, PATH set | `openarm.sh install` |
+| `udev` | camera-name and KER rules in `/etc/udev/rules.d` | `sudo install` + reload |
+| `groups` | user in `video`, `plugdev`, `dialout` | `sudo usermod -aG` (log out and in after) |
+| `convert` | `.venv-convert` with lerobot, torch, openarm_dataset, mcap | `uv venv` + `uv pip install` (several GB) |
+| `hf` | Hugging Face login, for uploads | (reports only: `openarm hf-login`) |
+| `hardware` | can0/can1, three cameras on USB 3, KER, idle CPU | (reports only) |
+
+Options: `--skip=convert` leaves out the large training environment (also
+skips downloading LeRobot); `--skip=apt,udev,groups` avoids sudo.
+`LEROBOT_PYTHON=/path/to/python ./setup.sh` builds `.venv-convert` on top of
+an existing Python that already has LeRobot and PyTorch, such as a Conda env.
+
+Nothing depends on the folder name, the user name or where it is cloned: the
+`openarm` command is a link back to the clone. If you move the folder, run
+`./setup.sh` again to relink it.
+
+A Conda environment that is active when you run `openarm` is ignored; the
+dataflow always uses its own `.venv`.
 
 ## 2. CAN bus
 
@@ -45,8 +65,7 @@ name the cameras by model, so any USB port works: the Arducam **B0495** is
 stereo camera is `camera_head_stereo`.
 
 ```bash
-sudo cp ~/openarm/udev/99-openarm-cameras.rules /etc/udev/rules.d/
-sudo udevadm control --reload-rules && sudo udevadm trigger
+./setup.sh           # installs the rules (step udev)
 ls -l /dev/camera_*
 openarm check        # also shows each camera's USB speed
 ```
@@ -78,8 +97,16 @@ The pedal is a USB keyboard: left = `a`, middle = `b`, right = `c`.
 ## 6. Run a session by hand
 
 ```bash
-cd ~/openarm/dora-openarm-data-collection && source .venv/bin/activate
+cd dora-openarm-data-collection && source .venv/bin/activate
 LEADER=ker ROBOT=pedestal NAME=session_test scripts/dora-envsubst run dataflow.yaml --uv
 ```
 
 Use `LEADER=dummy ROBOT=dummy` to test without any hardware.
+
+## 7. KER permission
+
+The KER is read as a raw USB device (vendor `303a`, product `4002`).
+[`udev/99-openarm-ker.rules`](../udev/99-openarm-ker.rules) lets the
+logged-in user and the `plugdev` group open it; `setup.sh` installs it. If
+`openarm` says it cannot claim the device, unplug and replug the KER after
+installing the rule.

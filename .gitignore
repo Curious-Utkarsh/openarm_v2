@@ -7,3 +7,7 @@
 /datasets/
 __pycache__/
 *.pyc
+# Recordings never go to git: they are uploaded to Hugging Face (openarm upload).
+data/
+*.mcap
+.openarm-upload

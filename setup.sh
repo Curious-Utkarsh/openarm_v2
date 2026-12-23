@@ -7,7 +7,7 @@
 #   ./setup.sh --help
 #
 # Steps: system, apt, uv, repos, patches, venv, launcher, udev, groups,
-# convert, hardware. Steps that change the system (apt, udev, groups) use
+# convert, hf, hardware. Steps that change the system (apt, udev, groups) use
 # sudo. `convert` builds .venv-convert for converting and training, which
 # downloads PyTorch (several GB); set LEROBOT_PYTHON=/path/to/python to reuse
 # an existing Python that already has lerobot and torch instead.
@@ -288,6 +288,16 @@ check_hardware() {
     HINT="CAN, 3 cameras on USB 3, KER, CPU idle"
 }
 
+# ---------- Hugging Face (report only) ----------
+check_hf() {
+    if [[ -n "${HF_TOKEN:-}" || -s "${HF_HOME:-$HOME/.cache/huggingface}/token" ]]; then
+        HINT="logged in (token stored); upload with: openarm upload --repo-id USER/NAME"
+        return 0
+    fi
+    HINT="not logged in; needed only for uploading. Run: openarm hf-login"
+    return 1
+}
+
 # ---------- run ----------
 bold "OpenArm workspace: $ROOT"
 ((CHECK_ONLY)) && bold "Diagnosis only: nothing will be changed."
@@ -302,6 +312,7 @@ run_step launcher "The openarm command"                   check_launcher fix_lau
 run_step udev     "Camera names and KER permission"       check_udev     fix_udev
 run_step groups   "User groups for cameras and USB"       check_groups   fix_groups
 run_step convert  "Converter and training environment"    check_convert  fix_convert
+run_step hf       "Hugging Face login (report only)"      check_hf
 run_step hardware "Robot hardware (report only)"          check_hardware
 
 echo
@@ -313,7 +324,8 @@ for i in "${!NAMES[@]}"; do
         fixed) color=32; label="FIXED" ;;
         skip)  color=90; label="SKIP " ;;
         *)     color=31; label="FAIL "
-               [[ "${NAMES[$i]}" == hardware ]] && { color=33; label="CHECK"; } || failed=1 ;;
+               [[ "${NAMES[$i]}" == hardware || "${NAMES[$i]}" == hf ]] \
+                   && { color=33; label="CHECK"; } || failed=1 ;;
     esac
     printf '  \033[%sm%s\033[0m  %-9s %s\n' "$color" "$label" "${NAMES[$i]}" "${NOTES[$i]}"
 done
