@@ -36,6 +36,20 @@ for arg in "$@"; do
 done
 
 bold()  { printf '\033[1m%s\033[0m\n' "$*"; }
+
+# Banner around every download, so it is clear what is being fetched, roughly
+# how big it is and how long it took. The tools below show their own progress
+# bars (git, apt, curl, uv) when they run in a terminal.
+DL_START=0
+download() {  # download "<what>" "<approximate size>"
+    printf '\n  \033[1;35m⬇  Downloading %s\033[0m  \033[90m(%s)\033[0m\n' "$1" "$2"
+    DL_START=$SECONDS
+}
+downloaded() {  # downloaded [folder whose size to show]
+    local took=$((SECONDS - DL_START)) size=""
+    [[ -n "${1:-}" && -e "$1" ]] && size=", $(du -sh "$1" 2>/dev/null | cut -f1) on disk"
+    printf '  \033[1;32m✔  done in %dm%02ds%s\033[0m\n' $((took / 60)) $((took % 60)) "$size"
+}
 say()   { printf '        %s\n' "$*"; }
 NAMES=() STATES=() NOTES=()
 record() { NAMES+=("$1"); STATES+=("$2"); NOTES+=("$3"); }
@@ -100,7 +114,12 @@ check_apt() {
 }
 fix_apt() {
     # shellcheck disable=SC2046
-    as_root apt-get update -qq && as_root apt-get install -y $(missing_packages)
+    local missing; missing="$(missing_packages)"
+    download "system packages: $missing" "about 100–300 MB"
+    as_root apt-get update || return 1
+    # shellcheck disable=SC2086
+    as_root apt-get install -y -o Dpkg::Progress-Fancy=1 $missing || return 1
+    downloaded
 }
 
 # ---------- uv ----------
@@ -108,10 +127,21 @@ check_uv() {
     command -v uv >/dev/null || { HINT="uv (Python package manager) is not installed"; return 1; }
     HINT="$(uv --version)"
 }
-fix_uv() { curl -LsSf https://astral.sh/uv/install.sh | sh; }
+fix_uv() {
+    download "uv" "about 20 MB"
+    curl -LSf --progress-bar https://astral.sh/uv/install.sh | sh || return 1
+    downloaded
+}
 
 # ---------- upstream repositories ----------
 lock_entries() { grep -vE '^\s*(#|$)' "$ROOT/upstream.lock"; }
+repo_size() {
+    case "$1" in
+        lerobot) echo "about 300 MB" ;;
+        openarm_dataset) echo "about 90 MB" ;;
+        *) echo "about 60 MB" ;;
+    esac
+}
 wanted_repo() {  # lerobot is only needed for converting and training
     [[ "$1" != lerobot || "$SKIP" != *",convert,"* ]]
 }
@@ -136,18 +166,24 @@ fix_repos() {
         wanted_repo "$name" || continue
         local dir="$ROOT/$name"
         if [[ ! -d "$dir/.git" ]]; then
-            say "downloading $name"
-            git clone --quiet "$url" "$dir" || return 1
+            download "$name (git repository)" "$(repo_size "$name")"
+            git clone --progress "$url" "$dir" || return 1
             git -C "$dir" -c advice.detachedHead=false checkout --quiet "$commit" || return 1
         elif ! git -C "$dir" merge-base --is-ancestor "$commit" HEAD 2>/dev/null; then
             if [[ -n "$(git -C "$dir" status --porcelain --ignore-submodules=all)" ]]; then
                 HINT="$name has uncommitted changes and another commit; sort it out by hand"
                 return 1
             fi
-            git -C "$dir" fetch --quiet origin || return 1
+            download "updates for $name" "usually small"
+            git -C "$dir" fetch --progress origin || return 1
             git -C "$dir" -c advice.detachedHead=false checkout --quiet "$commit" || return 1
         fi
-        git -C "$dir" submodule update --init --recursive --quiet || return 1
+        if git -C "$dir" submodule status --recursive | grep -q '^-'; then
+            local count; count="$(git -C "$dir" submodule status --recursive | grep -c '^-')"
+            download "$count submodules of $name" "about 100 MB"
+            git -C "$dir" submodule update --init --recursive --progress || return 1
+        fi
+        downloaded "$dir"
     done < <(lock_entries)
 }
 
@@ -195,7 +231,9 @@ PY
     HINT="$("$DORA/.venv/bin/dora" --version 2>/dev/null)"
 }
 fix_venv() {
-    (cd "$DORA" && env -u CONDA_PREFIX -u VIRTUAL_ENV uv sync --locked)
+    download "Python 3.12, dora and the robot nodes" "about 400 MB, about 1 GB installed"
+    (cd "$DORA" && env -u CONDA_PREFIX -u VIRTUAL_ENV uv sync --locked) || return 1
+    downloaded "$DORA/.venv"
 }
 
 # ---------- the `openarm` command ----------
@@ -257,12 +295,15 @@ fix_convert() {
     rm -rf "$env"
     if [[ -n "${LEROBOT_PYTHON:-}" ]]; then
         say "reusing lerobot and torch from $LEROBOT_PYTHON"
-        uv venv --quiet --python "$LEROBOT_PYTHON" --system-site-packages "$env" || return 1
-        VIRTUAL_ENV="$env" uv pip install --quiet -e "$ROOT/openarm_dataset" mcap
+        download "openarm_dataset and mcap" "about 50 MB"
+        uv venv --python "$LEROBOT_PYTHON" --system-site-packages "$env" || return 1
+        VIRTUAL_ENV="$env" uv pip install -e "$ROOT/openarm_dataset" mcap || return 1
+        downloaded "$env"
     else
-        say "installing lerobot and PyTorch (several GB, takes a while)"
-        uv venv --quiet --python 3.12 "$env" || return 1
-        VIRTUAL_ENV="$env" uv pip install -e "$ROOT/lerobot" -e "$ROOT/openarm_dataset" mcap
+        download "LeRobot, PyTorch with CUDA, openarm_dataset" "about 3–5 GB; takes a while"
+        uv venv --python 3.12 "$env" || return 1
+        VIRTUAL_ENV="$env" uv pip install -e "$ROOT/lerobot" -e "$ROOT/openarm_dataset" mcap || return 1
+        downloaded "$env"
     fi
 }
 
